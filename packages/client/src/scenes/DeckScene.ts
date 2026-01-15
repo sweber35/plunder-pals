@@ -180,6 +180,11 @@ export class DeckScene implements IScene {
       // Update sprite position
       this.localPlayerSprite.x = this.localPlayerPosition.x;
       this.localPlayerSprite.y = this.localPlayerPosition.y;
+
+      // Update sprite rotation to face movement direction
+      // atan2 gives angle from positive X axis, but our sprite points up (negative Y)
+      // So we add PI/2 to rotate from "right-facing" to "up-facing" reference
+      this.localPlayerSprite.rotation = Math.atan2(state.vec.y, state.vec.x) + Math.PI / 2;
     }
   }
 
