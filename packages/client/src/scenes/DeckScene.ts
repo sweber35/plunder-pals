@@ -1,77 +1,141 @@
-import { Container, Graphics, Text } from 'pixi.js';
+import { Container, Text } from 'pixi.js';
 import type { IScene } from '../game/SceneManager';
 import type { GameContext } from '../game/GameContext';
+import { TilemapRenderer } from '../world/TilemapRenderer';
+import { POIRenderer } from '../world/POIRenderer';
+import type { WorldData } from '@plunder-pals/shared';
+
+// Import the hardcoded ship deck data
+import shipDeckData from '../assets/shipDeck.json';
 
 /**
  * DeckScene - The scene where players walk around the ship deck.
- * This is a placeholder implementation with a colored rectangle.
+ * Renders the tilemap and POIs from WorldData.
  */
 export class DeckScene implements IScene {
   readonly name = 'deck';
   readonly container = new Container();
 
-  private background: Graphics | null = null;
+  private tilemapRenderer: TilemapRenderer | null = null;
+  private poiRenderer: POIRenderer | null = null;
   private label: Text | null = null;
+  private debugMode: boolean = false;
 
   enter(ctx: GameContext, _params?: unknown): void {
-    // Create a wooden deck colored background
-    this.background = new Graphics();
-    this.background.rect(0, 0, ctx.app.screen.width, ctx.app.screen.height);
-    this.background.fill({ color: 0x8B4513 }); // Saddle brown - wood color
-    this.container.addChild(this.background);
+    // Load world data from hardcoded JSON
+    const worldData: WorldData = shipDeckData as WorldData;
+    
+    // Store world data in context for other systems to use
+    ctx.worldData = worldData;
 
-    // Add a label to identify the scene
+    // Create tilemap renderer
+    this.tilemapRenderer = new TilemapRenderer(worldData.tilemap);
+    this.container.addChild(this.tilemapRenderer.getContainer());
+
+    // Create POI renderer
+    this.poiRenderer = new POIRenderer(worldData.pois);
+    this.container.addChild(this.poiRenderer.getContainer());
+
+    // Add a label to identify the scene (temporary, for debugging)
     this.label = new Text({
       text: 'DECK SCENE',
       style: {
         fontFamily: 'Arial',
-        fontSize: 32,
+        fontSize: 16,
         fill: 0xFFFFFF,
         fontWeight: 'bold',
+        dropShadow: {
+          color: 0x000000,
+          blur: 2,
+          distance: 1,
+        },
       },
     });
-    this.label.anchor.set(0.5);
-    this.label.x = ctx.app.screen.width / 2;
-    this.label.y = ctx.app.screen.height / 2;
+    this.label.x = 8;
+    this.label.y = 8;
     this.container.addChild(this.label);
 
-    // Add some visual elements to make it look like a deck
-    this.drawDeckPlanks(ctx);
+    // Center the tilemap in the view
+    this.centerTilemap(ctx);
   }
 
-  exit(_ctx: GameContext): void {
+  exit(ctx: GameContext): void {
+    // Clean up renderers
+    if (this.tilemapRenderer) {
+      this.tilemapRenderer.destroy();
+      this.tilemapRenderer = null;
+    }
+
+    if (this.poiRenderer) {
+      this.poiRenderer.destroy();
+      this.poiRenderer = null;
+    }
+
+    // Clear world data from context
+    ctx.worldData = null;
+
     // Clean up all children
     this.container.removeChildren();
-    this.background = null;
     this.label = null;
   }
 
-  update(ctx: GameContext, _dt: number): void {
-    // Update background size if window resized
-    if (this.background) {
-      this.background.clear();
-      this.background.rect(0, 0, ctx.app.screen.width, ctx.app.screen.height);
-      this.background.fill({ color: 0x8B4513 });
-      this.drawDeckPlanks(ctx);
-    }
+  update(_ctx: GameContext, _dt: number): void {
+    // Future: Update player positions, handle input, etc.
+  }
 
-    // Keep label centered
-    if (this.label) {
-      this.label.x = ctx.app.screen.width / 2;
-      this.label.y = ctx.app.screen.height / 2;
+  /**
+   * Centers the tilemap in the view
+   */
+  private centerTilemap(ctx: GameContext): void {
+    if (!this.tilemapRenderer) return;
+
+    const tilemapData = this.tilemapRenderer.getTilemapData();
+    const tilemapWidth = tilemapData.width * 32; // TILE_SIZE
+    const tilemapHeight = tilemapData.height * 32;
+
+    // Calculate offset to center the tilemap
+    const offsetX = (ctx.app.screen.width - tilemapWidth) / 2;
+    const offsetY = (ctx.app.screen.height - tilemapHeight) / 2;
+
+    // Apply offset to tilemap container
+    this.tilemapRenderer.getContainer().x = offsetX;
+    this.tilemapRenderer.getContainer().y = offsetY;
+
+    // Apply same offset to POI container
+    if (this.poiRenderer) {
+      this.poiRenderer.getContainer().x = offsetX;
+      this.poiRenderer.getContainer().y = offsetY;
     }
   }
 
-  private drawDeckPlanks(ctx: GameContext): void {
-    if (!this.background) return;
-
-    // Draw horizontal plank lines
-    this.background.stroke({ color: 0x654321, width: 2 });
-    const plankHeight = 40;
-    for (let y = plankHeight; y < ctx.app.screen.height; y += plankHeight) {
-      this.background.moveTo(0, y);
-      this.background.lineTo(ctx.app.screen.width, y);
+  /**
+   * Toggles debug collision overlay
+   */
+  setDebugMode(enabled: boolean): void {
+    this.debugMode = enabled;
+    if (this.tilemapRenderer) {
+      this.tilemapRenderer.setDebugMode(enabled);
     }
-    this.background.stroke();
+  }
+
+  /**
+   * Returns whether debug mode is enabled
+   */
+  isDebugMode(): boolean {
+    return this.debugMode;
+  }
+
+  /**
+   * Returns the POI renderer for interaction detection
+   */
+  getPOIRenderer(): POIRenderer | null {
+    return this.poiRenderer;
+  }
+
+  /**
+   * Returns the tilemap renderer
+   */
+  getTilemapRenderer(): TilemapRenderer | null {
+    return this.tilemapRenderer;
   }
 }
