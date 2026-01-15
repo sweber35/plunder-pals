@@ -34,6 +34,7 @@ export class CollisionSystem {
   /**
    * Resolves collision for a circle at the given world position.
    * Uses axis-separable resolution (X then Y) for stable collision response.
+   * Iterates until position is stable to handle edge cases.
    * 
    * @param x - Circle center X in world coordinates
    * @param y - Circle center Y in world coordinates
@@ -41,17 +42,44 @@ export class CollisionSystem {
    * @returns Resolved position that doesn't overlap solid tiles
    */
   resolveCircle(x: number, y: number, radius: number): Vec2 {
-    // First resolve X axis
-    let resolvedX = this.resolveAxis(x, y, radius, 'x');
+    // Clamp initial position to valid bounds (within tilemap + radius margin)
+    const minX = radius;
+    const maxX = this.tilemap.width * TILE_SIZE - radius;
+    const minY = radius;
+    const maxY = this.tilemap.height * TILE_SIZE - radius;
     
-    // Then resolve Y axis using the X-resolved position
-    let resolvedY = this.resolveAxis(resolvedX, y, radius, 'y');
+    let resolvedX = Math.max(minX, Math.min(maxX, x));
+    let resolvedY = Math.max(minY, Math.min(maxY, y));
+    
+    // Iterate resolution to handle complex cases (max 10 iterations)
+    const maxIterations = 10;
+    for (let i = 0; i < maxIterations; i++) {
+      const prevX = resolvedX;
+      const prevY = resolvedY;
+      
+      // Resolve X axis
+      resolvedX = this.resolveAxis(resolvedX, resolvedY, radius, 'x');
+      // Clamp to bounds
+      resolvedX = Math.max(minX, Math.min(maxX, resolvedX));
+      
+      // Resolve Y axis using the X-resolved position
+      resolvedY = this.resolveAxis(resolvedX, resolvedY, radius, 'y');
+      // Clamp to bounds
+      resolvedY = Math.max(minY, Math.min(maxY, resolvedY));
+      
+      // Check if position stabilized
+      const dx = resolvedX - prevX;
+      const dy = resolvedY - prevY;
+      if (dx * dx + dy * dy < 0.001) {
+        break;
+      }
+    }
 
     return { x: resolvedX, y: resolvedY };
   }
 
   /**
-   * Resolves collision along a single axis
+   * Resolves collision along a single axis, only considering tiles within bounds
    */
   private resolveAxis(
     x: number, 
@@ -59,18 +87,20 @@ export class CollisionSystem {
     radius: number, 
     axis: 'x' | 'y'
   ): number {
-    // Get the range of tiles the circle might overlap
-    const minTileX = Math.floor((x - radius) / TILE_SIZE);
-    const maxTileX = Math.floor((x + radius) / TILE_SIZE);
-    const minTileY = Math.floor((y - radius) / TILE_SIZE);
-    const maxTileY = Math.floor((y + radius) / TILE_SIZE);
+    // Get the range of tiles the circle might overlap (clamped to valid range)
+    const minTileX = Math.max(0, Math.floor((x - radius) / TILE_SIZE));
+    const maxTileX = Math.min(this.tilemap.width - 1, Math.floor((x + radius) / TILE_SIZE));
+    const minTileY = Math.max(0, Math.floor((y - radius) / TILE_SIZE));
+    const maxTileY = Math.min(this.tilemap.height - 1, Math.floor((y + radius) / TILE_SIZE));
 
     let resolved = axis === 'x' ? x : y;
 
-    // Check all potentially overlapping tiles
+    // Check all potentially overlapping tiles (only within bounds)
     for (let ty = minTileY; ty <= maxTileY; ty++) {
       for (let tx = minTileX; tx <= maxTileX; tx++) {
-        if (!this.isSolid(tx, ty)) continue;
+        // Only check tiles within the tilemap (isSolid handles out of bounds)
+        const index = ty * this.tilemap.width + tx;
+        if (this.tilemap.collision[index] !== 1) continue;
 
         // Get tile bounds in world coordinates
         const tileLeft = tx * TILE_SIZE;
