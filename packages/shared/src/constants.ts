@@ -1,0 +1,19 @@
+// Server and client tick rates
+export const SERVER_TICK_HZ = 20;
+export const CLIENT_SEND_HZ = 20;
+
+// Tile and player dimensions
+export const TILE_SIZE = 32;
+export const PLAYER_SPEED = 150; // world units per second
+export const PLAYER_RADIUS = 12;
+
+// Network reconciliation
+export const SNAP_THRESHOLD = 32; // world units
+export const INTERP_DELAY_MS = 100;
+
+// Boat physics constants
+export const THRUST_SCALE = 200;
+export const TURN_SCALE = 2.0; // radians per second at max differential
+export const DRAG = 0.98; // velocity multiplier per tick
+export const MAX_SPEED = 300;
+export const POWER_DECAY = 0.9; // power multiplier per tick

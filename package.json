@@ -1,0 +1,18 @@
+{
+  "name": "plunder-pals",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --filter client dev",
+    "dev:server": "pnpm --filter server dev",
+    "dev:urls": "node scripts/print-urls.mjs",
+    "dev:all": "node scripts/print-urls.mjs && concurrently \"pnpm dev\" \"pnpm dev:server\"",
+    "build": "pnpm -r build",
+    "test": "pnpm -r test"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2",
+    "typescript": "^5.4.5"
+  }
+}
