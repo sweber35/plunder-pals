@@ -9,9 +9,9 @@
   },
   "dependencies": {
     "@plunder-pals/shared": "workspace:*",
-    "@colyseus/core": "^0.16.5",
-    "@colyseus/schema": "^3.0.0",
-    "@colyseus/ws-transport": "^0.16.5"
+    "@colyseus/core": "^0.15.55",
+    "@colyseus/schema": "^2.0.35",
+    "@colyseus/ws-transport": "^0.15.3"
   },
   "devDependencies": {
     "@types/node": "^20.12.12",
