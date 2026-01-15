@@ -5,11 +5,15 @@ import { TilemapRenderer } from '../world/TilemapRenderer';
 import { POIRenderer } from '../world/POIRenderer';
 import { CollisionSystem } from '../world/CollisionSystem';
 import { FloatingJoystick, type ActivationZone } from '../input/FloatingJoystick';
+import { InterpolationBuffer } from '../net/InterpolationBuffer';
 import type { WorldData, Vec2 } from '@plunder-pals/shared';
-import { PLAYER_SPEED, PLAYER_RADIUS, TILE_SIZE } from '@plunder-pals/shared';
+import { PLAYER_SPEED, PLAYER_RADIUS, TILE_SIZE, SNAP_THRESHOLD } from '@plunder-pals/shared';
 
 // Import the hardcoded ship deck data
 import shipDeckData from '../assets/shipDeck.json';
+
+// Lerp factor for smooth reconciliation (per second)
+const RECONCILE_LERP_SPEED = 10;
 
 /**
  * DeckScene - The scene where players walk around the ship deck.
@@ -37,6 +41,13 @@ export class DeckScene implements IScene {
   // World container for camera follow
   private worldContainer: Container | null = null;
 
+  // Remote players
+  private remotePlayerSprites: Map<string, Graphics> = new Map();
+  private playersContainer: Container | null = null;
+
+  // Server reconciliation
+  private serverPositionTarget: Vec2 | null = null;
+
   enter(ctx: GameContext, _params?: unknown): void {
     // Load world data from hardcoded JSON
     const worldData: WorldData = shipDeckData as WorldData;
@@ -58,6 +69,10 @@ export class DeckScene implements IScene {
 
     // Create collision system
     this.collisionSystem = new CollisionSystem(worldData.tilemap);
+
+    // Create players container (for remote players)
+    this.playersContainer = new Container();
+    this.worldContainer.addChild(this.playersContainer);
 
     // Create local player sprite (colored circle)
     this.localPlayerSprite = new Graphics();
@@ -95,6 +110,64 @@ export class DeckScene implements IScene {
 
     // Initial camera update
     this.updateCamera(ctx);
+
+    // Set up network state listeners if connected
+    this.setupNetworkListeners(ctx);
+  }
+
+  /**
+   * Sets up listeners for network state changes
+   */
+  private setupNetworkListeners(ctx: GameContext): void {
+    const room = ctx.netClient?.getRoom();
+    if (!room) return;
+
+    // Listen for player state changes
+    room.state.players.onAdd((player, sessionId) => {
+      // Skip local player
+      if (sessionId === ctx.localPlayerId) {
+        // Initialize local player position from server
+        this.localPlayerPosition = { x: player.x, y: player.y };
+        if (this.localPlayerSprite) {
+          this.localPlayerSprite.x = player.x;
+          this.localPlayerSprite.y = player.y;
+        }
+        
+        // Listen for local player position changes (for reconciliation)
+        if (player.onChange) {
+          player.onChange(() => {
+            this.handleServerPositionUpdate({ x: player.x, y: player.y });
+          });
+        }
+        return;
+      }
+
+      // Create interpolation buffer for remote player
+      const buffer = new InterpolationBuffer();
+      buffer.push(player.x, player.y, Date.now());
+      ctx.interpolationBuffers.set(sessionId, buffer);
+
+      // Create sprite for remote player
+      this.createRemotePlayerSprite(sessionId);
+
+      // Listen for position changes
+      if (player.onChange) {
+        player.onChange(() => {
+          const buf = ctx.interpolationBuffers.get(sessionId);
+          if (buf) {
+            buf.push(player.x, player.y, Date.now());
+          }
+        });
+      }
+    });
+
+    room.state.players.onRemove((_player, sessionId) => {
+      // Remove interpolation buffer
+      ctx.interpolationBuffers.delete(sessionId);
+
+      // Remove sprite
+      this.removeRemotePlayerSprite(sessionId);
+    });
   }
 
   exit(ctx: GameContext): void {
@@ -130,6 +203,19 @@ export class DeckScene implements IScene {
     // Clean up collision system
     this.collisionSystem = null;
 
+    // Clean up remote player sprites
+    this.remotePlayerSprites.forEach((sprite) => sprite.destroy());
+    this.remotePlayerSprites.clear();
+
+    // Clean up players container
+    if (this.playersContainer) {
+      this.playersContainer.destroy();
+      this.playersContainer = null;
+    }
+
+    // Clear interpolation buffers
+    ctx.interpolationBuffers.clear();
+
     // Clear world data from context
     ctx.worldData = null;
 
@@ -146,19 +232,30 @@ export class DeckScene implements IScene {
 
   update(ctx: GameContext, dt: number): void {
     // Update local player movement
-    this.updateLocalPlayer(dt);
+    this.updateLocalPlayer(ctx, dt);
+
+    // Apply server reconciliation
+    this.reconcileWithServer(dt);
+
+    // Update remote players
+    this.updateRemotePlayers(ctx);
 
     // Update camera to follow player
     this.updateCamera(ctx);
 
     // Update joystick visual feedback
     this.updateJoystickVisuals();
+
+    // Update network client (for rate-limited sending)
+    if (ctx.netClient) {
+      ctx.netClient.update(dt * 1000); // Convert to ms
+    }
   }
 
   /**
    * Updates local player position based on joystick input
    */
-  private updateLocalPlayer(dt: number): void {
+  private updateLocalPlayer(ctx: GameContext, dt: number): void {
     if (!this.joystick || !this.collisionSystem || !this.localPlayerSprite) return;
 
     const state = this.joystick.getState();
@@ -185,6 +282,111 @@ export class DeckScene implements IScene {
       // atan2 gives angle from positive X axis, but our sprite points up (negative Y)
       // So we add PI/2 to rotate from "right-facing" to "up-facing" reference
       this.localPlayerSprite.rotation = Math.atan2(state.vec.y, state.vec.x) + Math.PI / 2;
+
+      // Send movement input to server
+      if (ctx.netClient) {
+        ctx.netClient.sendMove(state.vec);
+      }
+    }
+  }
+
+  /**
+   * Handles server position update for reconciliation
+   */
+  private handleServerPositionUpdate(serverPos: Vec2): void {
+    // Calculate error distance
+    const dx = serverPos.x - this.localPlayerPosition.x;
+    const dy = serverPos.y - this.localPlayerPosition.y;
+    const errorDistance = Math.sqrt(dx * dx + dy * dy);
+
+    if (errorDistance > SNAP_THRESHOLD) {
+      // Snap to server position immediately
+      this.localPlayerPosition = { ...serverPos };
+      if (this.localPlayerSprite) {
+        this.localPlayerSprite.x = serverPos.x;
+        this.localPlayerSprite.y = serverPos.y;
+      }
+      this.serverPositionTarget = null;
+    } else if (errorDistance > 1) {
+      // Set target for smooth lerp
+      this.serverPositionTarget = { ...serverPos };
+    }
+  }
+
+  /**
+   * Applies smooth reconciliation toward server position
+   */
+  private reconcileWithServer(dt: number): void {
+    if (!this.serverPositionTarget || !this.localPlayerSprite) return;
+
+    // Lerp toward target
+    const lerpFactor = Math.min(1, RECONCILE_LERP_SPEED * dt);
+    
+    this.localPlayerPosition.x += (this.serverPositionTarget.x - this.localPlayerPosition.x) * lerpFactor;
+    this.localPlayerPosition.y += (this.serverPositionTarget.y - this.localPlayerPosition.y) * lerpFactor;
+
+    this.localPlayerSprite.x = this.localPlayerPosition.x;
+    this.localPlayerSprite.y = this.localPlayerPosition.y;
+
+    // Check if we've reached the target
+    const dx = this.serverPositionTarget.x - this.localPlayerPosition.x;
+    const dy = this.serverPositionTarget.y - this.localPlayerPosition.y;
+    if (dx * dx + dy * dy < 1) {
+      this.serverPositionTarget = null;
+    }
+  }
+
+  /**
+   * Updates remote player positions from interpolation buffers
+   */
+  private updateRemotePlayers(ctx: GameContext): void {
+    const renderTime = InterpolationBuffer.getRenderTime(Date.now());
+
+    ctx.interpolationBuffers.forEach((buffer, playerId) => {
+      const sprite = this.remotePlayerSprites.get(playerId);
+      if (!sprite) return;
+
+      const pos = buffer.getInterpolatedPosition(renderTime);
+      if (pos) {
+        sprite.x = pos.x;
+        sprite.y = pos.y;
+      }
+    });
+  }
+
+  /**
+   * Creates a sprite for a remote player
+   */
+  private createRemotePlayerSprite(playerId: string): void {
+    if (this.remotePlayerSprites.has(playerId) || !this.playersContainer) return;
+
+    const sprite = new Graphics();
+    
+    // Draw remote player circle (different color from local)
+    sprite.circle(0, 0, PLAYER_RADIUS);
+    sprite.fill({ color: 0xFF6600 }); // Orange for remote players
+    sprite.stroke({ color: 0xCC4400, width: 2 });
+
+    // Draw direction indicator
+    sprite.poly([
+      { x: 0, y: -PLAYER_RADIUS - 4 },
+      { x: -4, y: -PLAYER_RADIUS + 2 },
+      { x: 4, y: -PLAYER_RADIUS + 2 },
+    ]);
+    sprite.fill({ color: 0xFF6600 });
+
+    this.playersContainer.addChild(sprite);
+    this.remotePlayerSprites.set(playerId, sprite);
+  }
+
+  /**
+   * Removes a remote player sprite
+   */
+  private removeRemotePlayerSprite(playerId: string): void {
+    const sprite = this.remotePlayerSprites.get(playerId);
+    if (sprite) {
+      sprite.destroy();
+      this.remotePlayerSprites.delete(playerId);
     }
   }
 

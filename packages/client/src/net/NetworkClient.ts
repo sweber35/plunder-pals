@@ -1,0 +1,189 @@
+import { Client, Room } from 'colyseus.js';
+import type { Vec2 } from '@plunder-pals/shared';
+import { CLIENT_SEND_HZ } from '@plunder-pals/shared';
+
+/**
+ * PlayerStateData type matching the server's Colyseus schema.
+ * This is a simplified interface for client-side use.
+ */
+export interface PlayerStateData {
+  id: string;
+  x: number;
+  y: number;
+  mode: 'deck' | 'helm';
+  onChange?: (callback: () => void) => void;
+}
+
+export interface ShipStateData {
+  x: number;
+  y: number;
+  heading: number;
+  vx: number;
+  vy: number;
+}
+
+/**
+ * Colyseus MapSchema interface for players
+ */
+export interface PlayersMap {
+  get(key: string): PlayerStateData | undefined;
+  forEach(callback: (player: PlayerStateData, key: string) => void): void;
+  onAdd(callback: (player: PlayerStateData, key: string) => void): void;
+  onRemove(callback: (player: PlayerStateData, key: string) => void): void;
+}
+
+export interface RoomStateData {
+  players: PlayersMap;
+  ship: ShipStateData;
+  worldId: string;
+}
+
+/**
+ * NetworkClient handles Colyseus connection and message sending.
+ * Provides methods for connecting to the server and sending game inputs.
+ */
+export class NetworkClient {
+  private client: Client | null = null;
+  private room: Room<RoomStateData> | null = null;
+  private seq: number = 0;
+  private localPlayerId: string | null = null;
+
+  // Rate limiting for input sending
+  private sendAccumulator: number = 0;
+  private readonly sendInterval: number = 1000 / CLIENT_SEND_HZ;
+  private pendingMove: Vec2 | null = null;
+  private pendingRow: { left: number; right: number } | null = null;
+
+  /**
+   * Connects to the Colyseus server.
+   * Derives the server URL from the browser's location.hostname.
+   */
+  async connect(serverUrl?: string): Promise<void> {
+    // Derive server URL from location.hostname if not provided
+    const url = serverUrl || `ws://${window.location.hostname}:2567`;
+    
+    this.client = new Client(url);
+    console.log(`🔌 Connecting to ${url}...`);
+  }
+
+  /**
+   * Joins a room by name.
+   * @param roomName - The name of the room to join (default: 'ship')
+   * @returns The joined room instance
+   */
+  async joinRoom(roomName: string = 'ship'): Promise<Room<RoomStateData>> {
+    if (!this.client) {
+      throw new Error('Not connected. Call connect() first.');
+    }
+
+    this.room = await this.client.joinOrCreate<RoomStateData>(roomName);
+    
+    // Listen for welcome message
+    this.room.onMessage('server/welcome', (message: { serverTime: number; yourId: string }) => {
+      this.localPlayerId = message.yourId;
+      console.log(`👋 Welcome! Your ID: ${message.yourId}, Server time: ${message.serverTime}`);
+    });
+
+    console.log(`🚢 Joined room: ${roomName}`);
+    return this.room;
+  }
+
+  /**
+   * Sends a movement input to the server.
+   * Inputs are rate-limited to CLIENT_SEND_HZ.
+   * @param move - Normalized movement vector
+   */
+  sendMove(move: Vec2): void {
+    if (!this.room) return;
+
+    this.pendingMove = move;
+  }
+
+  /**
+   * Sends a rowing input to the server.
+   * Inputs are rate-limited to CLIENT_SEND_HZ.
+   * @param left - Left impulse (0-1)
+   * @param right - Right impulse (0-1)
+   */
+  sendRow(left: number, right: number): void {
+    if (!this.room) return;
+
+    this.pendingRow = { left, right };
+  }
+
+  /**
+   * Updates the network client. Should be called every frame.
+   * Handles rate-limited sending of inputs.
+   * @param dt - Delta time in milliseconds
+   */
+  update(dt: number): void {
+    if (!this.room) return;
+
+    this.sendAccumulator += dt;
+
+    if (this.sendAccumulator >= this.sendInterval) {
+      this.sendAccumulator -= this.sendInterval;
+
+      // Send pending move input
+      if (this.pendingMove) {
+        this.seq++;
+        this.room.send('input/move', {
+          seq: this.seq,
+          move: this.pendingMove,
+        });
+        this.pendingMove = null;
+      }
+
+      // Send pending row input
+      if (this.pendingRow) {
+        this.seq++;
+        this.room.send('input/row', {
+          seq: this.seq,
+          left: this.pendingRow.left,
+          right: this.pendingRow.right,
+        });
+        this.pendingRow = null;
+      }
+    }
+  }
+
+  /**
+   * Gets the current room instance.
+   */
+  getRoom(): Room<RoomStateData> | null {
+    return this.room;
+  }
+
+  /**
+   * Gets the local player's session ID.
+   */
+  getLocalPlayerId(): string | null {
+    return this.localPlayerId;
+  }
+
+  /**
+   * Checks if connected to a room.
+   */
+  isConnected(): boolean {
+    return this.room !== null;
+  }
+
+  /**
+   * Disconnects from the current room.
+   */
+  async disconnect(): Promise<void> {
+    if (this.room) {
+      await this.room.leave();
+      this.room = null;
+    }
+    this.localPlayerId = null;
+    this.seq = 0;
+  }
+
+  /**
+   * Gets the current sequence number.
+   */
+  getSeq(): number {
+    return this.seq;
+  }
+}

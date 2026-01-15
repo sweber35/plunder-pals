@@ -3,6 +3,7 @@ import { SceneManager } from './SceneManager';
 import { GameContext, createEmptyGameContext } from './GameContext';
 import { DeckScene } from '../scenes/DeckScene';
 import { HelmScene } from '../scenes/HelmScene';
+import { NetworkClient } from '../net/NetworkClient';
 
 /**
  * Creates and initializes the Pixi Application and game systems.
@@ -40,6 +41,9 @@ export async function createGame(container: HTMLElement): Promise<GameContext> {
   sceneManager.register(deckScene);
   sceneManager.register(helmScene);
 
+  // Initialize network connection
+  await initializeNetwork(ctx);
+
   // Start with deck scene
   sceneManager.setScene('deck');
 
@@ -53,10 +57,48 @@ export async function createGame(container: HTMLElement): Promise<GameContext> {
 }
 
 /**
+ * Initializes the network connection and joins the game room.
+ * The connection is stored in GameContext and preserved across scene switches.
+ */
+async function initializeNetwork(ctx: GameContext): Promise<void> {
+  try {
+    const netClient = new NetworkClient();
+    await netClient.connect();
+    
+    await netClient.joinRoom('ship');
+    
+    // Store network client in context
+    ctx.netClient = netClient;
+    
+    // Wait for welcome message to get local player ID
+    // The NetworkClient handles this internally
+    // Poll for the local player ID (set by welcome message handler)
+    let attempts = 0;
+    while (!netClient.getLocalPlayerId() && attempts < 50) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      attempts++;
+    }
+    
+    ctx.localPlayerId = netClient.getLocalPlayerId();
+    
+    console.log(`🎮 Connected to game server, player ID: ${ctx.localPlayerId}`);
+  } catch (error) {
+    console.error('Failed to connect to game server:', error);
+    // Game can still run in offline mode
+  }
+}
+
+/**
  * Cleans up and destroys the game instance.
  * @param ctx - The GameContext to destroy
  */
-export function destroyGame(ctx: GameContext): void {
+export async function destroyGame(ctx: GameContext): Promise<void> {
+  // Disconnect from network
+  if (ctx.netClient) {
+    await ctx.netClient.disconnect();
+    ctx.netClient = null;
+  }
+  
   // Stop the ticker
   ctx.app.ticker.stop();
   

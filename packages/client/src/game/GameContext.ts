@@ -1,25 +1,8 @@
 import type { Application } from 'pixi.js';
 import type { SceneManager } from './SceneManager';
 import type { WorldData } from '@plunder-pals/shared';
-
-/**
- * Interpolation buffer for smoothing remote player positions
- */
-export interface InterpolationBuffer {
-  snapshots: Array<{ x: number; y: number; timestamp: number }>;
-  push(x: number, y: number, timestamp: number): void;
-  getInterpolatedPosition(renderTime: number): { x: number; y: number } | null;
-}
-
-/**
- * Placeholder for NetworkClient
- */
-export interface NetworkClient {
-  connect(serverUrl: string): Promise<void>;
-  sendMove(move: { x: number; y: number }): void;
-  sendRow(left: number, right: number): void;
-  getLocalPlayerId(): string | null;
-}
+import type { NetworkClient } from '../net/NetworkClient';
+import type { InterpolationBuffer } from '../net/InterpolationBuffer';
 
 /**
  * GameContext holds all shared game state and systems.

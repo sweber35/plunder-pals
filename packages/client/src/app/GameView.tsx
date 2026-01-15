@@ -24,7 +24,7 @@ export function GameView({ currentScene }: GameViewProps) {
       if (mounted) {
         gameContextRef.current = ctx;
       } else {
-        destroyGame(ctx);
+        await destroyGame(ctx);
       }
     };
 
