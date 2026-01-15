@@ -4,8 +4,8 @@ import { TILE_SIZE } from '@plunder-pals/shared';
 /**
  * CollisionSystem handles circle vs tile collision detection and resolution.
  * 
- * Uses axis-separable resolution: resolves X axis first, then Y axis.
- * This prevents corner-cutting and provides stable collision response.
+ * Uses closest-point collision detection with minimum penetration resolution
+ * for smooth movement along diagonal walls.
  */
 export class CollisionSystem {
   private tilemap: TilemapData;
@@ -33,8 +33,7 @@ export class CollisionSystem {
 
   /**
    * Resolves collision for a circle at the given world position.
-   * Uses axis-separable resolution (X then Y) for stable collision response.
-   * Iterates until position is stable to handle edge cases.
+   * Uses iterative closest-point resolution for smooth diagonal wall sliding.
    * 
    * @param x - Circle center X in world coordinates
    * @param y - Circle center Y in world coordinates
@@ -51,54 +50,44 @@ export class CollisionSystem {
     let resolvedX = Math.max(minX, Math.min(maxX, x));
     let resolvedY = Math.max(minY, Math.min(maxY, y));
     
-    // Iterate resolution to handle complex cases (max 10 iterations)
-    const maxIterations = 10;
+    // Iterate resolution to handle multiple overlapping tiles
+    const maxIterations = 4;
     for (let i = 0; i < maxIterations; i++) {
-      const prevX = resolvedX;
-      const prevY = resolvedY;
+      const correction = this.computeCollisionCorrection(resolvedX, resolvedY, radius);
       
-      // Resolve X axis
-      resolvedX = this.resolveAxis(resolvedX, resolvedY, radius, 'x');
+      if (correction.x === 0 && correction.y === 0) {
+        break; // No collision, we're done
+      }
+      
+      resolvedX += correction.x;
+      resolvedY += correction.y;
+      
       // Clamp to bounds
       resolvedX = Math.max(minX, Math.min(maxX, resolvedX));
-      
-      // Resolve Y axis using the X-resolved position
-      resolvedY = this.resolveAxis(resolvedX, resolvedY, radius, 'y');
-      // Clamp to bounds
       resolvedY = Math.max(minY, Math.min(maxY, resolvedY));
-      
-      // Check if position stabilized
-      const dx = resolvedX - prevX;
-      const dy = resolvedY - prevY;
-      if (dx * dx + dy * dy < 0.001) {
-        break;
-      }
     }
 
     return { x: resolvedX, y: resolvedY };
   }
 
   /**
-   * Resolves collision along a single axis, only considering tiles within bounds
+   * Computes the correction vector to resolve collision with the deepest penetrating tile.
+   * Uses closest-point on AABB to circle center for accurate collision detection.
    */
-  private resolveAxis(
-    x: number, 
-    y: number, 
-    radius: number, 
-    axis: 'x' | 'y'
-  ): number {
+  private computeCollisionCorrection(x: number, y: number, radius: number): Vec2 {
     // Get the range of tiles the circle might overlap (clamped to valid range)
     const minTileX = Math.max(0, Math.floor((x - radius) / TILE_SIZE));
     const maxTileX = Math.min(this.tilemap.width - 1, Math.floor((x + radius) / TILE_SIZE));
     const minTileY = Math.max(0, Math.floor((y - radius) / TILE_SIZE));
     const maxTileY = Math.min(this.tilemap.height - 1, Math.floor((y + radius) / TILE_SIZE));
 
-    let resolved = axis === 'x' ? x : y;
+    let maxPenetration = 0;
+    let correctionX = 0;
+    let correctionY = 0;
 
-    // Check all potentially overlapping tiles (only within bounds)
+    // Find the tile with deepest penetration
     for (let ty = minTileY; ty <= maxTileY; ty++) {
       for (let tx = minTileX; tx <= maxTileX; tx++) {
-        // Only check tiles within the tilemap (isSolid handles out of bounds)
         const index = ty * this.tilemap.width + tx;
         if (this.tilemap.collision[index] !== 1) continue;
 
@@ -108,44 +97,57 @@ export class CollisionSystem {
         const tileTop = ty * TILE_SIZE;
         const tileBottom = tileTop + TILE_SIZE;
 
+        // Find closest point on tile AABB to circle center
+        const closestX = Math.max(tileLeft, Math.min(x, tileRight));
+        const closestY = Math.max(tileTop, Math.min(y, tileBottom));
+
+        // Vector from closest point to circle center
+        const dx = x - closestX;
+        const dy = y - closestY;
+        const distSq = dx * dx + dy * dy;
+
         // Check if circle overlaps this tile
-        if (axis === 'x') {
-          // For X-axis resolution, check if we're vertically aligned with the tile
-          if (y + radius > tileTop && y - radius < tileBottom) {
-            // Check horizontal overlap
-            if (x + radius > tileLeft && x - radius < tileRight) {
-              // Determine push direction based on circle center relative to tile center
-              const tileCenterX = tileLeft + TILE_SIZE / 2;
-              if (x < tileCenterX) {
-                // Push left
-                resolved = Math.min(resolved, tileLeft - radius);
-              } else {
-                // Push right
-                resolved = Math.max(resolved, tileRight + radius);
-              }
-            }
+        if (distSq < radius * radius && distSq > 0.0001) {
+          const dist = Math.sqrt(distSq);
+          const penetration = radius - dist;
+
+          if (penetration > maxPenetration) {
+            maxPenetration = penetration;
+            // Push circle away from closest point
+            correctionX = (dx / dist) * penetration;
+            correctionY = (dy / dist) * penetration;
           }
-        } else {
-          // For Y-axis resolution, check if we're horizontally aligned with the tile
-          if (x + radius > tileLeft && x - radius < tileRight) {
-            // Check vertical overlap
-            if (y + radius > tileTop && y - radius < tileBottom) {
-              // Determine push direction based on circle center relative to tile center
-              const tileCenterY = tileTop + TILE_SIZE / 2;
-              if (y < tileCenterY) {
-                // Push up
-                resolved = Math.min(resolved, tileTop - radius);
-              } else {
-                // Push down
-                resolved = Math.max(resolved, tileBottom + radius);
-              }
+        } else if (distSq <= 0.0001) {
+          // Circle center is inside the tile - use axis-aligned push
+          // Find minimum penetration axis
+          const penLeft = (x + radius) - tileLeft;
+          const penRight = tileRight - (x - radius);
+          const penTop = (y + radius) - tileTop;
+          const penBottom = tileBottom - (y - radius);
+
+          const minPenX = Math.min(penLeft, penRight);
+          const minPenY = Math.min(penTop, penBottom);
+
+          if (minPenX < minPenY) {
+            const penetration = minPenX;
+            if (penetration > maxPenetration) {
+              maxPenetration = penetration;
+              correctionX = penLeft < penRight ? -penetration : penetration;
+              correctionY = 0;
+            }
+          } else {
+            const penetration = minPenY;
+            if (penetration > maxPenetration) {
+              maxPenetration = penetration;
+              correctionX = 0;
+              correctionY = penTop < penBottom ? -penetration : penetration;
             }
           }
         }
       }
     }
 
-    return resolved;
+    return { x: correctionX, y: correctionY };
   }
 
   /**
