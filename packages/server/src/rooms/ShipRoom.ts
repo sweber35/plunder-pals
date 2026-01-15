@@ -3,6 +3,7 @@ import { RoomState } from '../state/RoomState.js';
 import { PlayerState } from '../state/PlayerState.js';
 import { CollisionSystem } from '../sim/collision.js';
 import { stepPlayer } from '../sim/playerSim.js';
+import { stepShip, type RowingPower } from '../sim/shipSim.js';
 import type { Vec2, TilemapData } from '@plunder-pals/shared';
 import { SERVER_TICK_HZ, TILE_SIZE } from '@plunder-pals/shared';
 
@@ -45,7 +46,7 @@ export class ShipRoom extends Room<RoomState> {
   private playerInputs: Map<string, Vec2> = new Map();
 
   /** Accumulated rowing power from all players */
-  private rowingPower: { left: number; right: number } = { left: 0, right: 0 };
+  private rowingPower: RowingPower = { left: 0, right: 0 };
 
   /** Simulation tick interval handle */
   private tickInterval: ReturnType<typeof setInterval> | null = null;
@@ -171,6 +172,7 @@ export class ShipRoom extends Room<RoomState> {
       stepPlayer(player, input, dt, this.collisionSystem);
     });
 
-    // Ship simulation will be implemented in task 11.3
+    // Update ship simulation with accumulated rowing power
+    this.rowingPower = stepShip(this.state.ship, this.rowingPower, dt);
   }
 }
