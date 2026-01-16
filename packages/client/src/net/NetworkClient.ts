@@ -20,6 +20,7 @@ export interface ShipStateData {
   heading: number;
   vx: number;
   vy: number;
+  onChange?: (callback: () => void) => void;
 }
 
 /**

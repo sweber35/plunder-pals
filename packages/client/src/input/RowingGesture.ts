@@ -30,6 +30,10 @@ export class RowingGesture {
   private leftImpulse: number = 0;
   private rightImpulse: number = 0;
   
+  // Debug: unique instance ID
+  private instanceId: number;
+  private static nextId = 0;
+  
   // Bound event handlers for proper cleanup
   private boundPointerDown: (e: PointerEvent) => void;
   private boundPointerMove: (e: PointerEvent) => void;
@@ -50,6 +54,9 @@ export class RowingGesture {
     this.canvas = canvas;
     this.velocityThreshold = velocityThreshold;
     this.maxVelocity = maxVelocity;
+    this.instanceId = RowingGesture.nextId++;
+    
+    console.log(`RowingGesture[${this.instanceId}]: Created`);
 
     // Bind event handlers
     this.boundPointerDown = this.onPointerDown.bind(this);
@@ -68,10 +75,15 @@ export class RowingGesture {
    * Returns the current rowing state with impulses in [0, 1]
    */
   getState(): RowingState {
-    return {
+    const state = {
       leftImpulse: this.leftImpulse,
       rightImpulse: this.rightImpulse,
     };
+    // Debug: log when returning non-zero values
+    if (state.leftImpulse > 0 || state.rightImpulse > 0) {
+      console.log(`RowingGesture[${this.instanceId}].getState(): L=${state.leftImpulse.toFixed(2)} R=${state.rightImpulse.toFixed(2)}`);
+    }
+    return state;
   }
 
   /**
@@ -107,7 +119,8 @@ export class RowingGesture {
    * Determines if a position is on the left half of the canvas
    */
   private isLeftHalf(x: number): boolean {
-    return x < this.canvas.width / 2;
+    const rect = this.canvas.getBoundingClientRect();
+    return x < rect.width / 2;
   }
 
   /**
@@ -117,6 +130,8 @@ export class RowingGesture {
     const coords = this.getCanvasCoords(e);
     const now = performance.now();
     const isLeft = this.isLeftHalf(coords.x);
+
+    console.log(`RowingGesture[${this.instanceId}]: pointerdown at (${coords.x.toFixed(0)}, ${coords.y.toFixed(0)}) isLeft=${isLeft}`);
 
     const tracker: PointerTracker = {
       pointerId: e.pointerId,
@@ -131,9 +146,11 @@ export class RowingGesture {
     if (isLeft && this.leftPointer === null) {
       this.leftPointer = tracker;
       this.canvas.setPointerCapture(e.pointerId);
+      console.log(`RowingGesture[${this.instanceId}]: Tracking LEFT pointer`);
     } else if (!isLeft && this.rightPointer === null) {
       this.rightPointer = tracker;
       this.canvas.setPointerCapture(e.pointerId);
+      console.log(`RowingGesture[${this.instanceId}]: Tracking RIGHT pointer`);
     }
   }
 
@@ -196,6 +213,7 @@ export class RowingGesture {
     if (this.leftPointer && this.leftPointer.pointerId === pointerId) {
       const impulse = this.velocityToImpulse(this.leftPointer.velocityX);
       this.leftImpulse = Math.min(1, this.leftImpulse + impulse);
+      console.log(`RowingGesture[${this.instanceId}]: LEFT pointer released, velocity=${this.leftPointer.velocityX.toFixed(0)}, impulse=${impulse.toFixed(2)}, total=${this.leftImpulse.toFixed(2)}`);
       this.releasePointer(pointerId);
       this.leftPointer = null;
     }
@@ -204,6 +222,7 @@ export class RowingGesture {
     if (this.rightPointer && this.rightPointer.pointerId === pointerId) {
       const impulse = this.velocityToImpulse(this.rightPointer.velocityX);
       this.rightImpulse = Math.min(1, this.rightImpulse + impulse);
+      console.log(`RowingGesture[${this.instanceId}]: RIGHT pointer released, velocity=${this.rightPointer.velocityX.toFixed(0)}, impulse=${impulse.toFixed(2)}, total=${this.rightImpulse.toFixed(2)}`);
       this.releasePointer(pointerId);
       this.rightPointer = null;
     }

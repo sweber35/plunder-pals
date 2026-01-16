@@ -16,4 +16,4 @@ export const THRUST_SCALE = 200;
 export const TURN_SCALE = 2.0; // radians per second at max differential
 export const DRAG = 0.98; // velocity multiplier per tick
 export const MAX_SPEED = 300;
-export const POWER_DECAY = 0.9; // power multiplier per tick
+export const POWER_DECAY = 0.95; // power multiplier per tick (slower decay)

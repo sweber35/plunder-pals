@@ -26,13 +26,12 @@ export class HelmScene implements IScene {
   private oceanBackground: Graphics | null = null;
   private shipSprite: Graphics | null = null;
   private label: Text | null = null;
+  private coordsLabel: Text | null = null;
+  private rowingLabel: Text | null = null;
   private worldContainer: Container | null = null;
 
   // Input
   private rowingGesture: RowingGesture | null = null;
-
-  // Camera
-  private camera = { x: 0, y: 0, zoom: 0.5 };
 
   // Ship interpolation
   private shipSnapshots: ShipSnapshot[] = [];
@@ -46,13 +45,13 @@ export class HelmScene implements IScene {
     this.worldContainer = new Container();
     this.container.addChild(this.worldContainer);
 
-    // Create ocean background
-    this.createOceanBackground(ctx);
+    // Create ocean background with grid
+    this.createOceanWithGrid();
 
-    // Create ship sprite
+    // Create ship sprite (added to worldContainer)
     this.createShipSprite();
 
-    // Add a label to identify the scene
+    // Add UI elements (added to main container, not affected by camera)
     this.label = new Text({
       text: 'HELM SCENE',
       style: {
@@ -60,123 +59,90 @@ export class HelmScene implements IScene {
         fontSize: 24,
         fill: 0xFFFFFF,
         fontWeight: 'bold',
-        dropShadow: {
-          color: 0x000000,
-          blur: 2,
-          distance: 1,
-        },
+        dropShadow: { color: 0x000000, blur: 2, distance: 1 },
       },
     });
     this.label.x = 8;
     this.label.y = 8;
     this.container.addChild(this.label);
 
+    // Add coordinates display
+    this.coordsLabel = new Text({
+      text: 'Ship: (0, 0) H: 0°',
+      style: {
+        fontFamily: 'Arial',
+        fontSize: 18,
+        fill: 0xFFFFFF,
+        dropShadow: { color: 0x000000, blur: 2, distance: 1 },
+      },
+    });
+    this.coordsLabel.x = 8;
+    this.coordsLabel.y = 40;
+    this.container.addChild(this.coordsLabel);
+
+    // Add rowing debug display
+    this.rowingLabel = new Text({
+      text: 'Rowing: L=0.00 R=0.00 | Vel: (0, 0)',
+      style: {
+        fontFamily: 'Arial',
+        fontSize: 18,
+        fill: 0xFFFF00,
+        dropShadow: { color: 0x000000, blur: 2, distance: 1 },
+      },
+    });
+    this.rowingLabel.x = 8;
+    this.rowingLabel.y = 65;
+    this.container.addChild(this.rowingLabel);
+
     // Create rowing gesture input
     this.rowingGesture = new RowingGesture(
       ctx.app.canvas as HTMLCanvasElement,
-      100,  // velocityThreshold
-      800   // maxVelocity
+      100,
+      800
     );
+    console.log('HelmScene: Created RowingGesture, stored reference:', this.rowingGesture);
 
     // Set up network state listeners
     this.setupNetworkListeners(ctx);
 
-    // Initialize camera position
+    // Initial camera update
     this.updateCamera(ctx);
-  }
-
-  exit(_ctx: GameContext): void {
-    // Clean up rowing gesture
-    if (this.rowingGesture) {
-      this.rowingGesture.destroy();
-      this.rowingGesture = null;
-    }
-
-    // Clean up graphics
-    if (this.oceanBackground) {
-      this.oceanBackground.destroy();
-      this.oceanBackground = null;
-    }
-
-    if (this.shipSprite) {
-      this.shipSprite.destroy();
-      this.shipSprite = null;
-    }
-
-    if (this.worldContainer) {
-      this.worldContainer.destroy();
-      this.worldContainer = null;
-    }
-
-    // Clean up all children
-    this.container.removeChildren();
-    this.label = null;
-
-    // Clear snapshots and context
-    this.shipSnapshots = [];
-    this.gameContext = null;
-  }
-
-  update(ctx: GameContext, dt: number): void {
-    // Process rowing input and send to server
-    this.processRowingInput(ctx);
-
-    // Update ship interpolation
-    this.updateShipInterpolation();
-
-    // Update ship sprite rendering
-    this.updateShipRender();
-
-    // Update camera to follow ship
-    this.updateCamera(ctx);
-
-    // Update ocean background position
-    this.updateOceanBackground(ctx);
-
-    // Update network client (for rate-limited sending)
-    if (ctx.netClient) {
-      ctx.netClient.update(dt * 1000);
-    }
   }
 
   /**
-   * Creates the ocean background with wave pattern
+   * Creates ocean background with a grid pattern for visual reference
    */
-  private createOceanBackground(_ctx: GameContext): void {
+  private createOceanWithGrid(): void {
     if (!this.worldContainer) return;
 
     this.oceanBackground = new Graphics();
     
-    // Draw a large ocean area
+    // Draw ocean
     const oceanSize = 4000;
-    this.oceanBackground.rect(-oceanSize / 2, -oceanSize / 2, oceanSize, oceanSize);
-    this.oceanBackground.fill({ color: 0x1E90FF }); // Dodger blue
+    const half = oceanSize / 2;
+    this.oceanBackground.rect(-half, -half, oceanSize, oceanSize);
+    this.oceanBackground.fill({ color: 0x1E90FF });
 
-    // Draw wave pattern
-    this.drawWavePattern(oceanSize);
+    // Draw grid lines for visual reference
+    const gridSpacing = 200;
+    for (let x = -half; x <= half; x += gridSpacing) {
+      this.oceanBackground.moveTo(x, -half);
+      this.oceanBackground.lineTo(x, half);
+    }
+    for (let y = -half; y <= half; y += gridSpacing) {
+      this.oceanBackground.moveTo(-half, y);
+      this.oceanBackground.lineTo(half, y);
+    }
+    this.oceanBackground.stroke({ color: 0x4169E1, width: 2, alpha: 0.5 });
+
+    // Draw origin marker (big red X at 0,0)
+    this.oceanBackground.moveTo(-50, -50);
+    this.oceanBackground.lineTo(50, 50);
+    this.oceanBackground.moveTo(50, -50);
+    this.oceanBackground.lineTo(-50, 50);
+    this.oceanBackground.stroke({ color: 0xFF0000, width: 4 });
 
     this.worldContainer.addChild(this.oceanBackground);
-  }
-
-  /**
-   * Draws wave pattern on the ocean
-   */
-  private drawWavePattern(oceanSize: number): void {
-    if (!this.oceanBackground) return;
-
-    const waveSpacing = 80;
-    const halfSize = oceanSize / 2;
-
-    this.oceanBackground.stroke({ color: 0x4169E1, width: 2, alpha: 0.3 });
-
-    for (let y = -halfSize; y < halfSize; y += waveSpacing) {
-      this.oceanBackground.moveTo(-halfSize, y);
-      for (let x = -halfSize; x < halfSize; x += 30) {
-        const waveY = y + Math.sin(x * 0.03) * 8;
-        this.oceanBackground.lineTo(x, waveY);
-      }
-    }
-    this.oceanBackground.stroke();
   }
 
   /**
@@ -187,109 +153,151 @@ export class HelmScene implements IScene {
 
     this.shipSprite = new Graphics();
     
-    // Draw ship hull (boat shape pointing up)
+    // Draw hull - brown triangle pointing up
     this.shipSprite.poly([
-      { x: 0, y: -60 },    // Bow (front)
-      { x: 30, y: 40 },    // Starboard stern
-      { x: 20, y: 50 },    // Starboard back
-      { x: -20, y: 50 },   // Port back
-      { x: -30, y: 40 },   // Port stern
+      { x: 0, y: -60 },
+      { x: 35, y: 50 },
+      { x: -35, y: 50 },
     ]);
-    this.shipSprite.fill({ color: 0x8B4513 }); // Saddle brown
-    this.shipSprite.stroke({ color: 0x654321, width: 3 });
-
-    // Draw deck
-    this.shipSprite.rect(-15, -30, 30, 60);
-    this.shipSprite.fill({ color: 0xDEB887 }); // Burlywood
-
-    // Draw mast
-    this.shipSprite.rect(-3, -40, 6, 70);
     this.shipSprite.fill({ color: 0x8B4513 });
-
-    // Draw sail
+    
+    // Draw deck - tan rectangle
+    this.shipSprite.rect(-15, -25, 30, 55);
+    this.shipSprite.fill({ color: 0xDEB887 });
+    
+    // Draw mast - dark brown rectangle
+    this.shipSprite.rect(-3, -45, 6, 75);
+    this.shipSprite.fill({ color: 0x4A3520 });
+    
+    // Draw sail - white triangle
     this.shipSprite.poly([
-      { x: 0, y: -35 },
-      { x: 25, y: 0 },
-      { x: 0, y: 20 },
+      { x: 5, y: -40 },
+      { x: 30, y: 0 },
+      { x: 5, y: 20 },
     ]);
-    this.shipSprite.fill({ color: 0xFFFAF0 }); // Floral white
-    this.shipSprite.stroke({ color: 0xD3D3D3, width: 1 });
+    this.shipSprite.fill({ color: 0xFFFFFF });
 
     this.worldContainer.addChild(this.shipSprite);
   }
 
-  /**
-   * Sets up listeners for ship state changes
-   */
-  private setupNetworkListeners(ctx: GameContext): void {
-    const room = ctx.netClient?.getRoom();
-    if (!room) return;
+  exit(_ctx: GameContext): void {
+    if (this.rowingGesture) {
+      this.rowingGesture.destroy();
+      this.rowingGesture = null;
+    }
+    if (this.oceanBackground) {
+      this.oceanBackground.destroy();
+      this.oceanBackground = null;
+    }
+    if (this.shipSprite) {
+      this.shipSprite.destroy();
+      this.shipSprite = null;
+    }
+    if (this.worldContainer) {
+      this.worldContainer.destroy();
+      this.worldContainer = null;
+    }
+    this.container.removeChildren();
+    this.label = null;
+    this.coordsLabel = null;
+    this.rowingLabel = null;
+    this.shipSnapshots = [];
+  }
 
-    // Store context reference for interpolation updates
-    this.gameContext = ctx;
+  update(ctx: GameContext, dt: number): void {
+    // Process rowing input and send to server
+    this.processRowingInput(ctx);
 
-    // Initialize with current ship state
-    const ship = room.state.ship;
-    if (ship) {
-      this.pushShipSnapshot(ship.x, ship.y, ship.heading);
-      this.renderedShip = { x: ship.x, y: ship.y, heading: ship.heading };
+    // Update ship interpolation from network
+    this.updateShipInterpolation();
+
+    // Update ship sprite position
+    if (this.shipSprite) {
+      this.shipSprite.x = this.renderedShip.x;
+      this.shipSprite.y = this.renderedShip.y;
+      this.shipSprite.rotation = this.renderedShip.heading;
+    }
+
+    // Update camera to follow ship
+    this.updateCamera(ctx);
+
+    // Update coordinates display
+    if (this.coordsLabel) {
+      const heading = Math.round(this.renderedShip.heading * 180 / Math.PI);
+      this.coordsLabel.text = `Ship: (${Math.round(this.renderedShip.x)}, ${Math.round(this.renderedShip.y)}) H: ${heading}°`;
+    }
+
+    // Update network client
+    if (ctx.netClient) {
+      ctx.netClient.update(dt * 1000);
     }
   }
 
-  // Store game context for accessing ship state
-  private gameContext: GameContext | null = null;
-
   /**
-   * Pushes a new ship snapshot for interpolation
+   * Updates camera to follow ship
    */
+  private updateCamera(ctx: GameContext): void {
+    if (!this.worldContainer) return;
+
+    const screenCenterX = ctx.app.screen.width / 2;
+    const screenCenterY = ctx.app.screen.height / 2;
+
+    // Position world so ship appears at screen center
+    this.worldContainer.x = screenCenterX - this.renderedShip.x;
+    this.worldContainer.y = screenCenterY - this.renderedShip.y;
+  }
+
+  private setupNetworkListeners(ctx: GameContext): void {
+    const room = ctx.netClient?.getRoom();
+    console.log('HelmScene: Setting up network listeners, room:', room ? 'connected' : 'not connected');
+    
+    if (!room) {
+      this.renderedShip = { x: 0, y: 0, heading: 0 };
+      console.log('HelmScene: No room connection, using default position');
+      return;
+    }
+
+    // Initialize with default position
+    this.renderedShip = { x: 0, y: 0, heading: 0 };
+    this.pushShipSnapshot(0, 0, 0);
+    
+    // Listen for ship state via custom message (workaround for nested schema sync issue)
+    room.onMessage('ship/state', (data: { x: number; y: number; heading: number; vx: number; vy: number }) => {
+      const { x, y, heading } = data;
+      
+      // Only push if values are valid and changed
+      if (!isNaN(x) && !isNaN(y) && !isNaN(heading)) {
+        const last = this.shipSnapshots[this.shipSnapshots.length - 1];
+        if (!last || x !== last.x || y !== last.y || heading !== last.heading) {
+          this.pushShipSnapshot(x, y, heading);
+        }
+      }
+    });
+    
+    console.log('HelmScene: ship/state message listener attached');
+  }
+
   private pushShipSnapshot(x: number, y: number, heading: number): void {
-    const snapshot: ShipSnapshot = {
-      x,
-      y,
-      heading,
-      timestamp: Date.now(),
-    };
-
-    this.shipSnapshots.push(snapshot);
-
-    // Keep only the most recent snapshots
+    this.shipSnapshots.push({ x, y, heading, timestamp: Date.now() });
     while (this.shipSnapshots.length > this.maxSnapshots) {
       this.shipSnapshots.shift();
     }
   }
 
-  /**
-   * Updates ship interpolation from snapshots
-   */
   private updateShipInterpolation(): void {
-    // Get current ship state from room and push snapshot
-    const room = this.gameContext?.netClient?.getRoom();
-    if (room?.state?.ship) {
-      const ship = room.state.ship;
-      
-      // Only push if position changed
-      const lastSnapshot = this.shipSnapshots[this.shipSnapshots.length - 1];
-      if (!lastSnapshot || 
-          ship.x !== lastSnapshot.x || 
-          ship.y !== lastSnapshot.y || 
-          ship.heading !== lastSnapshot.heading) {
-        this.pushShipSnapshot(ship.x, ship.y, ship.heading);
-      }
-    }
-
-    if (this.shipSnapshots.length < 2) {
-      // Not enough snapshots, use latest
-      if (this.shipSnapshots.length === 1) {
-        const s = this.shipSnapshots[0];
-        this.renderedShip = { x: s.x, y: s.y, heading: s.heading };
-      }
+    // If no snapshots, use default position
+    if (this.shipSnapshots.length === 0) {
+      this.renderedShip = { x: 0, y: 0, heading: 0 };
       return;
     }
 
-    // Calculate render time (delayed for interpolation)
-    const renderTime = Date.now() - INTERP_DELAY_MS;
+    if (this.shipSnapshots.length < 2) {
+      const s = this.shipSnapshots[0];
+      this.renderedShip = { x: s.x, y: s.y, heading: s.heading };
+      return;
+    }
 
-    // Find the two snapshots to interpolate between
+    const renderTime = Date.now() - INTERP_DELAY_MS;
     let older: ShipSnapshot | null = null;
     let newer: ShipSnapshot | null = null;
 
@@ -303,7 +311,6 @@ export class HelmScene implements IScene {
     }
 
     if (older && newer) {
-      // Interpolate between snapshots
       const duration = newer.timestamp - older.timestamp;
       const elapsed = renderTime - older.timestamp;
       const t = duration > 0 ? Math.min(1, elapsed / duration) : 1;
@@ -311,93 +318,41 @@ export class HelmScene implements IScene {
       this.renderedShip.x = older.x + (newer.x - older.x) * t;
       this.renderedShip.y = older.y + (newer.y - older.y) * t;
       
-      // Interpolate heading (handle wraparound)
       let headingDiff = newer.heading - older.heading;
       if (headingDiff > Math.PI) headingDiff -= Math.PI * 2;
       if (headingDiff < -Math.PI) headingDiff += Math.PI * 2;
       this.renderedShip.heading = older.heading + headingDiff * t;
     } else if (this.shipSnapshots.length > 0) {
-      // Use most recent snapshot
       const latest = this.shipSnapshots[this.shipSnapshots.length - 1];
       this.renderedShip = { x: latest.x, y: latest.y, heading: latest.heading };
     }
   }
 
-  /**
-   * Updates ship sprite position and rotation
-   */
-  private updateShipRender(): void {
-    if (!this.shipSprite) return;
-
-    this.shipSprite.x = this.renderedShip.x;
-    this.shipSprite.y = this.renderedShip.y;
-    // Pixi rotation: 0 = right, but our ship points up at 0 heading
-    // Ship heading: 0 = right (east), so we need to add PI/2 to make it point up
-    this.shipSprite.rotation = this.renderedShip.heading + Math.PI / 2;
-  }
-
-  /**
-   * Updates camera to follow ship with zoom
-   */
-  private updateCamera(ctx: GameContext): void {
-    if (!this.worldContainer) return;
-
-    // Update camera position to follow ship
-    this.camera.x = this.renderedShip.x;
-    this.camera.y = this.renderedShip.y;
-
-    // Apply camera transform
-    const screenCenterX = ctx.app.screen.width / 2;
-    const screenCenterY = ctx.app.screen.height / 2;
-
-    this.worldContainer.scale.set(this.camera.zoom);
-    this.worldContainer.x = screenCenterX - this.camera.x * this.camera.zoom;
-    this.worldContainer.y = screenCenterY - this.camera.y * this.camera.zoom;
-  }
-
-  /**
-   * Updates ocean background to tile properly
-   */
-  private updateOceanBackground(_ctx: GameContext): void {
-    // Ocean is large enough that we don't need to tile it dynamically
-    // The wave pattern is static
-  }
-
-  /**
-   * Processes rowing input and sends to server
-   */
   private processRowingInput(ctx: GameContext): void {
-    if (!this.rowingGesture || !ctx.netClient) return;
+    if (!this.rowingGesture) return;
 
     const state = this.rowingGesture.getState();
-
-    // Send rowing input if there's any impulse
+    
+    // Debug: log every frame to see what values we're getting
     if (state.leftImpulse > 0 || state.rightImpulse > 0) {
+      console.log(`HelmScene processRowingInput: L=${state.leftImpulse.toFixed(2)} R=${state.rightImpulse.toFixed(2)}`);
+    }
+    
+    // Update debug display (show impulses before reset)
+    if (this.rowingLabel) {
+      this.rowingLabel.text = `Rowing: L=${state.leftImpulse.toFixed(2)} R=${state.rightImpulse.toFixed(2)} | Pos: (${this.renderedShip.x.toFixed(0)}, ${this.renderedShip.y.toFixed(0)})`;
+    }
+    
+    // Only send to server if there's actual input
+    if (ctx.netClient && (state.leftImpulse > 0 || state.rightImpulse > 0)) {
+      console.log(`HelmScene: Sending rowing input L=${state.leftImpulse.toFixed(2)} R=${state.rightImpulse.toFixed(2)}`);
       ctx.netClient.sendRow(state.leftImpulse, state.rightImpulse);
-      
-      // Reset impulses after sending
+      // Reset after sending so next stroke can accumulate
       this.rowingGesture.reset();
     }
   }
 
-  /**
-   * Gets the rowing gesture input system
-   */
   getRowingGesture(): RowingGesture | null {
     return this.rowingGesture;
-  }
-
-  /**
-   * Gets the current camera state
-   */
-  getCamera(): { x: number; y: number; zoom: number } {
-    return { ...this.camera };
-  }
-
-  /**
-   * Sets the camera zoom level
-   */
-  setZoom(zoom: number): void {
-    this.camera.zoom = Math.max(0.1, Math.min(2, zoom));
   }
 }

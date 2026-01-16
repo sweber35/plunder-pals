@@ -9,20 +9,21 @@
     "test": "vitest --run"
   },
   "dependencies": {
-    "@plunder-pals/shared": "workspace:*",
-    "pixi.js": "^8.1.5",
+    "@colyseus/schema": "^2.0.37",
     "@pixi/tilemap": "^4.1.0",
+    "@plunder-pals/shared": "workspace:*",
+    "colyseus.js": "^0.15.24",
+    "pixi.js": "^8.1.5",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "colyseus.js": "^0.15.24"
+    "react-dom": "^18.3.1"
   },
   "devDependencies": {
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.0",
+    "fast-check": "^3.19.0",
     "typescript": "^5.4.5",
     "vite": "^5.2.12",
-    "vitest": "^1.6.0",
-    "fast-check": "^3.19.0"
+    "vitest": "^1.6.0"
   }
 }
