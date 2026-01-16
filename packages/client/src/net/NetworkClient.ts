@@ -55,6 +55,12 @@ export class NetworkClient {
   private pendingMove: Vec2 | null = null;
   private pendingRow: { left: number; right: number } | null = null;
 
+  // Ship state from custom messages (workaround for nested schema sync)
+  private shipState: { x: number; y: number; heading: number; vx: number; vy: number } = {
+    x: 0, y: 0, heading: 0, vx: 0, vy: 0
+  };
+  private shipStateListeners: Array<(state: typeof this.shipState) => void> = [];
+
   /**
    * Connects to the Colyseus server.
    * Derives the server URL from the browser's location.hostname.
@@ -83,6 +89,15 @@ export class NetworkClient {
     this.room.onMessage('server/welcome', (message: { serverTime: number; yourId: string }) => {
       this.localPlayerId = message.yourId;
       console.log(`👋 Welcome! Your ID: ${message.yourId}, Server time: ${message.serverTime}`);
+    });
+
+    // Listen for ship state updates (workaround for nested schema sync issue)
+    this.room.onMessage('ship/state', (data: { x: number; y: number; heading: number; vx: number; vy: number }) => {
+      this.shipState = data;
+      // Notify all listeners
+      for (const listener of this.shipStateListeners) {
+        listener(data);
+      }
     });
 
     console.log(`🚢 Joined room: ${roomName}`);
@@ -186,5 +201,27 @@ export class NetworkClient {
    */
   getSeq(): number {
     return this.seq;
+  }
+
+  /**
+   * Gets the current ship state.
+   */
+  getShipState(): { x: number; y: number; heading: number; vx: number; vy: number } {
+    return this.shipState;
+  }
+
+  /**
+   * Subscribes to ship state updates.
+   * @param listener - Callback function called when ship state changes
+   * @returns Unsubscribe function
+   */
+  onShipState(listener: (state: { x: number; y: number; heading: number; vx: number; vy: number }) => void): () => void {
+    this.shipStateListeners.push(listener);
+    return () => {
+      const index = this.shipStateListeners.indexOf(listener);
+      if (index !== -1) {
+        this.shipStateListeners.splice(index, 1);
+      }
+    };
   }
 }
