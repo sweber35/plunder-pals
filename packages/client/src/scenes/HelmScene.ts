@@ -37,6 +37,9 @@ export class HelmScene implements IScene {
   private shipSnapshots: ShipSnapshot[] = [];
   private readonly maxSnapshots = 3;
 
+  // Zoom level for helm view (< 1 = zoomed out)
+  private readonly zoomScale = 0.5;
+
   // Interpolated ship state for rendering
   private renderedShip = { x: 0, y: 0, heading: 0 };
 
@@ -245,10 +248,11 @@ export class HelmScene implements IScene {
     const screenCenterX = ctx.app.screen.width / 2;
     const screenCenterY = ctx.app.screen.height / 2;
 
-    // Position ship sprite at screen center (it doesn't rotate)
+    // Position ship sprite at screen center and apply zoom
     if (this.shipSprite) {
       this.shipSprite.x = screenCenterX;
       this.shipSprite.y = screenCenterY;
+      this.shipSprite.scale.set(this.zoomScale);
     }
 
     // Rotate world around the ship's position
@@ -256,6 +260,7 @@ export class HelmScene implements IScene {
     // 1. Translate world so ship position is at origin
     // 2. Rotate by negative heading (so world rotates opposite to ship's heading)
     // 3. Translate to screen center
+    // 4. Apply zoom scale
     
     // Set pivot to ship's world position
     this.worldContainer.pivot.x = this.renderedShip.x;
@@ -267,6 +272,9 @@ export class HelmScene implements IScene {
     
     // Rotate world opposite to ship heading (so ship appears to always face up)
     this.worldContainer.rotation = -this.renderedShip.heading;
+    
+    // Apply zoom
+    this.worldContainer.scale.set(this.zoomScale);
   }
 
   private setupNetworkListeners(ctx: GameContext): void {
