@@ -13,7 +13,7 @@ export const INTERP_DELAY_MS = 100;
 
 // Boat physics constants
 export const THRUST_SCALE = 80;  // Reduced for slower movement
-export const TURN_SCALE = 2.0; // radians per second at max differential
+export const TURN_SCALE = 0.1; // radians per second at max differential (reduced for gentler turns)
 export const DRAG = 0.98; // velocity multiplier per tick
 export const MAX_SPEED = 120;  // Reduced max speed
 export const POWER_DECAY = 0.95; // power multiplier per tick (slower decay)

@@ -21,6 +21,8 @@ export interface RowingPower {
 const SYNC_WINDOW_MS = 500;
 // Minimum power to consider an oar "active"
 const ACTIVE_THRESHOLD = 0.1;
+// Maximum accumulated power per oar (limits turn rate)
+const MAX_POWER = 1.5;
 
 /**
  * Steps the ship simulation forward by one tick.
@@ -38,7 +40,9 @@ export function stepShip(
   power: RowingPower,
   dt: number
 ): RowingPower {
-  const { left, right } = power;
+  // Clamp power to prevent excessive accumulation
+  const left = Math.max(-MAX_POWER, Math.min(MAX_POWER, power.left));
+  const right = Math.max(-MAX_POWER, Math.min(MAX_POWER, power.right));
   const now = Date.now();
   
   // Track when each oar was last active
