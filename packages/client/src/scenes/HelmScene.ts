@@ -354,8 +354,8 @@ export class HelmScene implements IScene {
 
     const state = this.rowingGesture.getState();
     
-    // Debug: log every frame to see what values we're getting
-    if (state.leftImpulse > 0 || state.rightImpulse > 0) {
+    // Debug: log when there's any input (positive or negative)
+    if (state.leftImpulse !== 0 || state.rightImpulse !== 0) {
       console.log(`HelmScene processRowingInput: L=${state.leftImpulse.toFixed(2)} R=${state.rightImpulse.toFixed(2)}`);
     }
     
@@ -364,8 +364,8 @@ export class HelmScene implements IScene {
       this.rowingLabel.text = `Rowing: L=${state.leftImpulse.toFixed(2)} R=${state.rightImpulse.toFixed(2)} | Pos: (${this.renderedShip.x.toFixed(0)}, ${this.renderedShip.y.toFixed(0)})`;
     }
     
-    // Only send to server if there's actual input
-    if (ctx.netClient && (state.leftImpulse > 0 || state.rightImpulse > 0)) {
+    // Send to server if there's any input (positive or negative)
+    if (ctx.netClient && (state.leftImpulse !== 0 || state.rightImpulse !== 0)) {
       console.log(`HelmScene: Sending rowing input L=${state.leftImpulse.toFixed(2)} R=${state.rightImpulse.toFixed(2)}`);
       ctx.netClient.sendRow(state.leftImpulse, state.rightImpulse);
       // Reset after sending so next stroke can accumulate

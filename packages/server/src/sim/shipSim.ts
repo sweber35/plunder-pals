@@ -17,11 +17,11 @@ export interface RowingPower {
 
 /**
  * Steps the ship simulation forward by one tick.
- * Each oar stroke contributes both forward thrust and turning force.
- * Single-side strokes still move forward while turning.
+ * Each oar stroke contributes both thrust and turning force.
+ * Positive impulse = forward stroke, Negative impulse = backward stroke.
  * 
  * @param ship - The ship state to update
- * @param power - Current rowing power (left and right)
+ * @param power - Current rowing power (left and right, can be negative for backward strokes)
  * @param dt - Delta time in seconds
  * @returns Updated rowing power after decay
  */
@@ -32,13 +32,14 @@ export function stepShip(
 ): RowingPower {
   const { left, right } = power;
 
-  // Total power from both oars - each stroke contributes forward thrust
+  // Total power determines thrust direction and magnitude
+  // Positive = forward, Negative = backward
   const totalPower = left + right;
 
   // Calculate steering differential
-  // Left > Right = turn right (positive heading change)
-  // Right > Left = turn left (negative heading change)
-  // Scale down the turn effect so it's easier to go straight
+  // For forward strokes: Left > Right = turn right
+  // For backward strokes: Left back > Right back = turn LEFT (opposite!)
+  // This is because pushing water backward on the left side pushes the stern right
   const differential = (left - right) * 0.7;
 
   // Apply yaw (heading change) based on differential
@@ -49,9 +50,8 @@ export function stepShip(
   while (ship.heading < 0) ship.heading += Math.PI * 2;
   while (ship.heading >= Math.PI * 2) ship.heading -= Math.PI * 2;
 
-  // Apply thrust in the direction of heading
+  // Apply thrust in the direction of heading (or opposite for backward)
   // Note: heading 0 = ship pointing up (negative Y), so we offset by -PI/2
-  // Each oar contributes forward thrust, so single-side strokes still move forward
   const thrustAngle = ship.heading - Math.PI / 2;
   const thrustMagnitude = totalPower * THRUST_SCALE * 0.6 * dt;
   const thrustX = Math.cos(thrustAngle) * thrustMagnitude;
@@ -77,7 +77,7 @@ export function stepShip(
   ship.x += ship.vx * dt;
   ship.y += ship.vy * dt;
 
-  // Apply power decay and return updated power
+  // Apply power decay (decay towards zero, preserving sign)
   return {
     left: left * POWER_DECAY,
     right: right * POWER_DECAY,

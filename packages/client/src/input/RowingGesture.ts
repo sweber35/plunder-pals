@@ -10,14 +10,15 @@ interface PointerTracker {
   lastX: number;
   lastY: number;
   lastTime: number;
-  velocityX: number;
+  velocityY: number; // Vertical velocity for stroke direction
 }
 
 /**
- * RowingGesture - Detects horizontal stroke gestures on left/right halves of the screen.
+ * RowingGesture - Detects vertical stroke gestures on left/right halves of the screen.
  * 
  * Tracks pointer velocity on left/right halves of the canvas and converts
- * horizontal strokes into impulse values between 0 and 1.
+ * vertical strokes into signed impulse values between -1 and 1.
+ * Positive = forward stroke (swipe down), Negative = backward stroke (swipe up)
  */
 export class RowingGesture {
   private canvas: HTMLCanvasElement;
@@ -140,7 +141,7 @@ export class RowingGesture {
       lastX: coords.x,
       lastY: coords.y,
       lastTime: now,
-      velocityX: 0,
+      velocityY: 0,
     };
 
     if (isLeft && this.leftPointer === null) {
@@ -163,31 +164,31 @@ export class RowingGesture {
 
     // Update left pointer
     if (this.leftPointer && e.pointerId === this.leftPointer.pointerId) {
-      this.updatePointerVelocity(this.leftPointer, coords.x, now);
+      this.updatePointerVelocity(this.leftPointer, coords.y, now);
     }
 
     // Update right pointer
     if (this.rightPointer && e.pointerId === this.rightPointer.pointerId) {
-      this.updatePointerVelocity(this.rightPointer, coords.x, now);
+      this.updatePointerVelocity(this.rightPointer, coords.y, now);
     }
   }
 
   /**
-   * Updates pointer velocity based on movement
+   * Updates pointer velocity based on vertical movement
    */
   private updatePointerVelocity(
     tracker: PointerTracker,
-    currentX: number,
+    currentY: number,
     now: number
   ): void {
     const dt = (now - tracker.lastTime) / 1000; // Convert to seconds
     if (dt > 0) {
-      const dx = currentX - tracker.lastX;
+      const dy = currentY - tracker.lastY;
       // Use exponential smoothing for velocity
-      const instantVelocity = dx / dt;
-      tracker.velocityX = tracker.velocityX * 0.5 + instantVelocity * 0.5;
+      const instantVelocity = dy / dt;
+      tracker.velocityY = tracker.velocityY * 0.5 + instantVelocity * 0.5;
     }
-    tracker.lastX = currentX;
+    tracker.lastY = currentY;
     tracker.lastTime = now;
   }
 
@@ -211,31 +212,32 @@ export class RowingGesture {
   private processPointerEnd(pointerId: number): void {
     // Check left pointer
     if (this.leftPointer && this.leftPointer.pointerId === pointerId) {
-      const impulse = this.velocityToImpulse(this.leftPointer.velocityX);
-      this.leftImpulse = Math.min(1, this.leftImpulse + impulse);
-      console.log(`RowingGesture[${this.instanceId}]: LEFT pointer released, velocity=${this.leftPointer.velocityX.toFixed(0)}, impulse=${impulse.toFixed(2)}, total=${this.leftImpulse.toFixed(2)}`);
+      const impulse = this.velocityToImpulse(this.leftPointer.velocityY);
+      // Clamp to [-1, 1] range, accumulating
+      this.leftImpulse = Math.max(-1, Math.min(1, this.leftImpulse + impulse));
+      console.log(`RowingGesture[${this.instanceId}]: LEFT pointer released, velocity=${this.leftPointer.velocityY.toFixed(0)}, impulse=${impulse.toFixed(2)}, total=${this.leftImpulse.toFixed(2)}`);
       this.releasePointer(pointerId);
       this.leftPointer = null;
     }
 
     // Check right pointer
     if (this.rightPointer && this.rightPointer.pointerId === pointerId) {
-      const impulse = this.velocityToImpulse(this.rightPointer.velocityX);
-      this.rightImpulse = Math.min(1, this.rightImpulse + impulse);
-      console.log(`RowingGesture[${this.instanceId}]: RIGHT pointer released, velocity=${this.rightPointer.velocityX.toFixed(0)}, impulse=${impulse.toFixed(2)}, total=${this.rightImpulse.toFixed(2)}`);
+      const impulse = this.velocityToImpulse(this.rightPointer.velocityY);
+      // Clamp to [-1, 1] range, accumulating
+      this.rightImpulse = Math.max(-1, Math.min(1, this.rightImpulse + impulse));
+      console.log(`RowingGesture[${this.instanceId}]: RIGHT pointer released, velocity=${this.rightPointer.velocityY.toFixed(0)}, impulse=${impulse.toFixed(2)}, total=${this.rightImpulse.toFixed(2)}`);
       this.releasePointer(pointerId);
       this.rightPointer = null;
     }
   }
 
   /**
-   * Converts horizontal velocity to impulse value [0, 1]
-   * Only positive (rightward) strokes count as rowing
+   * Converts vertical velocity to signed impulse value [-1, 1]
+   * Positive velocity (swipe down) = forward stroke = positive impulse
+   * Negative velocity (swipe up) = backward stroke = negative impulse
    */
-  private velocityToImpulse(velocityX: number): number {
-    // Only count rightward strokes (positive velocity) as rowing
-    // This simulates the "pull" motion of rowing
-    const absVelocity = Math.abs(velocityX);
+  private velocityToImpulse(velocityY: number): number {
+    const absVelocity = Math.abs(velocityY);
     
     if (absVelocity < this.velocityThreshold) {
       return 0;
@@ -245,7 +247,10 @@ export class RowingGesture {
     const normalizedVelocity = (absVelocity - this.velocityThreshold) / 
       (this.maxVelocity - this.velocityThreshold);
     
-    return Math.max(0, Math.min(1, normalizedVelocity));
+    const magnitude = Math.max(0, Math.min(1, normalizedVelocity));
+    
+    // Return signed impulse: positive for down swipe, negative for up swipe
+    return velocityY > 0 ? magnitude : -magnitude;
   }
 
   /**

@@ -139,18 +139,19 @@ export class ShipRoom extends Room<RoomState> {
 
   /**
    * Handles rowing input from a player
+   * Impulses can be negative for backward strokes
    */
   private handleRowInput(left: number, right: number): void {
-    // Clamp impulses to [0, 1]
-    left = Math.max(0, Math.min(1, left));
-    right = Math.max(0, Math.min(1, right));
+    // Clamp impulses to [-1, 1]
+    left = Math.max(-1, Math.min(1, left));
+    right = Math.max(-1, Math.min(1, right));
 
     // Accumulate rowing power
     this.rowingPower.left += left;
     this.rowingPower.right += right;
     
     // Debug log when receiving non-zero input
-    if (left > 0 || right > 0) {
+    if (left !== 0 || right !== 0) {
       console.log(`🚣 Rowing input: L=${left.toFixed(2)} R=${right.toFixed(2)} | Power: L=${this.rowingPower.left.toFixed(2)} R=${this.rowingPower.right.toFixed(2)}`);
     }
   }
