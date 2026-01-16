@@ -151,9 +151,9 @@ export class ShipRoom extends Room<RoomState> {
     this.rowingPower.right += right;
     
     // Debug log when receiving non-zero input
-    if (left !== 0 || right !== 0) {
-      console.log(`🚣 Rowing input: L=${left.toFixed(2)} R=${right.toFixed(2)} | Power: L=${this.rowingPower.left.toFixed(2)} R=${this.rowingPower.right.toFixed(2)}`);
-    }
+    // if (left !== 0 || right !== 0) {
+    //   console.log(`🚣 Rowing input: L=${left.toFixed(2)} R=${right.toFixed(2)} | Power: L=${this.rowingPower.left.toFixed(2)} R=${this.rowingPower.right.toFixed(2)}`);
+    // }
   }
 
   /**
