@@ -64,7 +64,14 @@ export function stepShip(
   // Calculate steering differential
   let differential = left - right;
   
+  // Only apply sync dampening when oars are rowing in the SAME direction
+  // (both positive or both negative = trying to go straight)
+  // When rowing in OPPOSITE directions (one positive, one negative), 
+  // that's intentional turning and should NOT be dampened
+  const sameDirection = (left >= 0 && right >= 0) || (left <= 0 && right <= 0);
+  
   // Calculate how "synced" the oars are using smooth interpolation
+  // Only relevant when rowing same direction
   const timeSinceLeftActive = now - leftLastActive;
   const timeSinceRightActive = now - rightLastActive;
   
@@ -75,16 +82,17 @@ export function stepShip(
   // Sync factor is high (close to 1) when both oars are active, low when only one
   const syncFactor = leftActivity * rightActivity;
   
-  // Dampen differential smoothly: more dampening when synced
-  // At full sync: 0.15x, at no sync: 0.6x (smooth transition)
-  const dampenFactor = 0.6 - (syncFactor * 0.45);
+  // Dampen differential only when synced AND same direction
+  // Opposite direction rowing gets NO dampening (immediate response)
+  const dampenFactor = sameDirection ? (1.0 - (syncFactor * 0.85)) : 1.0;
   differential *= dampenFactor;
 
   // Calculate raw turn rate
   let turnRate = differential * TURN_SCALE;
   
-  // Hard cap on turn rate to prevent sharp turns
-  turnRate = Math.max(-MAX_TURN_RATE, Math.min(MAX_TURN_RATE, turnRate));
+  // Hard cap on turn rate - slightly higher when counter-rowing (1.3x)
+  const effectiveMaxTurnRate = sameDirection ? MAX_TURN_RATE : MAX_TURN_RATE * 1.3;
+  turnRate = Math.max(-effectiveMaxTurnRate, Math.min(effectiveMaxTurnRate, turnRate));
 
   // Apply yaw (heading change)
   ship.heading += turnRate * dt;
