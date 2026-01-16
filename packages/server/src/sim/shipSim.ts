@@ -23,6 +23,8 @@ const SYNC_WINDOW_MS = 500;
 const ACTIVE_THRESHOLD = 0.1;
 // Maximum accumulated power per oar (limits turn rate)
 const MAX_POWER = 1.5;
+// Maximum turn rate in radians per second (hard cap)
+const MAX_TURN_RATE = 0.5;
 
 /**
  * Steps the ship simulation forward by one tick.
@@ -62,27 +64,30 @@ export function stepShip(
   // Calculate steering differential
   let differential = left - right;
   
-  // If both oars were active recently, dampen the differential
-  // This makes it easier to row straight when trying to use both oars
+  // Calculate how "synced" the oars are using smooth interpolation
   const timeSinceLeftActive = now - leftLastActive;
   const timeSinceRightActive = now - rightLastActive;
   
-  if (timeSinceLeftActive < SYNC_WINDOW_MS && timeSinceRightActive < SYNC_WINDOW_MS) {
-    // Both oars active recently - dampen turning significantly
-    // The closer in time, the more dampening
-    const syncFactor = Math.max(timeSinceLeftActive, timeSinceRightActive) / SYNC_WINDOW_MS;
-    // syncFactor is 0 when perfectly synced, 1 when at edge of window
-    // Dampen differential more when synced (multiply by 0.2 to 0.7)
-    const dampenFactor = 0.2 + (syncFactor * 0.5);
-    differential *= dampenFactor;
-  } else {
-    // Single oar rowing - apply normal differential scaling
-    differential *= 0.7;
-  }
+  // Both oars need to have been active recently for sync dampening
+  const leftActivity = Math.max(0, 1 - timeSinceLeftActive / SYNC_WINDOW_MS);
+  const rightActivity = Math.max(0, 1 - timeSinceRightActive / SYNC_WINDOW_MS);
+  
+  // Sync factor is high (close to 1) when both oars are active, low when only one
+  const syncFactor = leftActivity * rightActivity;
+  
+  // Dampen differential smoothly: more dampening when synced
+  // At full sync: 0.15x, at no sync: 0.6x (smooth transition)
+  const dampenFactor = 0.6 - (syncFactor * 0.45);
+  differential *= dampenFactor;
 
-  // Apply yaw (heading change) based on differential
-  const yawChange = differential * TURN_SCALE * dt;
-  ship.heading += yawChange;
+  // Calculate raw turn rate
+  let turnRate = differential * TURN_SCALE;
+  
+  // Hard cap on turn rate to prevent sharp turns
+  turnRate = Math.max(-MAX_TURN_RATE, Math.min(MAX_TURN_RATE, turnRate));
+
+  // Apply yaw (heading change)
+  ship.heading += turnRate * dt;
 
   // Normalize heading to [0, 2*PI)
   while (ship.heading < 0) ship.heading += Math.PI * 2;
