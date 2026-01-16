@@ -17,7 +17,8 @@ export interface RowingPower {
 
 /**
  * Steps the ship simulation forward by one tick.
- * Applies thrust based on combined rowing power and yaw based on power differential.
+ * Each oar stroke contributes both forward thrust and turning force.
+ * Single-side strokes still move forward while turning.
  * 
  * @param ship - The ship state to update
  * @param power - Current rowing power (left and right)
@@ -31,13 +32,14 @@ export function stepShip(
 ): RowingPower {
   const { left, right } = power;
 
-  // Calculate combined thrust (average of both sides)
-  const combinedPower = (left + right) / 2;
+  // Total power from both oars - each stroke contributes forward thrust
+  const totalPower = left + right;
 
   // Calculate steering differential
   // Left > Right = turn right (positive heading change)
   // Right > Left = turn left (negative heading change)
-  const differential = left - right;
+  // Scale down the turn effect so it's easier to go straight
+  const differential = (left - right) * 0.7;
 
   // Apply yaw (heading change) based on differential
   const yawChange = differential * TURN_SCALE * dt;
@@ -48,9 +50,12 @@ export function stepShip(
   while (ship.heading >= Math.PI * 2) ship.heading -= Math.PI * 2;
 
   // Apply thrust in the direction of heading
-  const thrustMagnitude = combinedPower * THRUST_SCALE * dt;
-  const thrustX = Math.cos(ship.heading) * thrustMagnitude;
-  const thrustY = Math.sin(ship.heading) * thrustMagnitude;
+  // Note: heading 0 = ship pointing up (negative Y), so we offset by -PI/2
+  // Each oar contributes forward thrust, so single-side strokes still move forward
+  const thrustAngle = ship.heading - Math.PI / 2;
+  const thrustMagnitude = totalPower * THRUST_SCALE * 0.6 * dt;
+  const thrustX = Math.cos(thrustAngle) * thrustMagnitude;
+  const thrustY = Math.sin(thrustAngle) * thrustMagnitude;
 
   // Add thrust to velocity
   ship.vx += thrustX;
