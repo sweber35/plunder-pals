@@ -13,12 +13,20 @@ import {
 export interface RowingPower {
   left: number;
   right: number;
+  leftLastActive: number;  // Timestamp when left oar last had significant power
+  rightLastActive: number; // Timestamp when right oar last had significant power
 }
+
+// Time window (in ms) within which both oars are considered "rowing together"
+const SYNC_WINDOW_MS = 500;
+// Minimum power to consider an oar "active"
+const ACTIVE_THRESHOLD = 0.1;
 
 /**
  * Steps the ship simulation forward by one tick.
  * Each oar stroke contributes both thrust and turning force.
- * Positive impulse = forward stroke, Negative impulse = backward stroke.
+ * When both oars are active within a time window, the turning differential
+ * is dampened to make it easier to row straight.
  * 
  * @param ship - The ship state to update
  * @param power - Current rowing power (left and right, can be negative for backward strokes)
@@ -31,16 +39,42 @@ export function stepShip(
   dt: number
 ): RowingPower {
   const { left, right } = power;
+  const now = Date.now();
+  
+  // Track when each oar was last active
+  let leftLastActive = power.leftLastActive || 0;
+  let rightLastActive = power.rightLastActive || 0;
+  
+  if (Math.abs(left) > ACTIVE_THRESHOLD) {
+    leftLastActive = now;
+  }
+  if (Math.abs(right) > ACTIVE_THRESHOLD) {
+    rightLastActive = now;
+  }
 
   // Total power determines thrust direction and magnitude
-  // Positive = forward, Negative = backward
   const totalPower = left + right;
 
   // Calculate steering differential
-  // For forward strokes: Left > Right = turn right
-  // For backward strokes: Left back > Right back = turn LEFT (opposite!)
-  // This is because pushing water backward on the left side pushes the stern right
-  const differential = (left - right) * 0.7;
+  let differential = left - right;
+  
+  // If both oars were active recently, dampen the differential
+  // This makes it easier to row straight when trying to use both oars
+  const timeSinceLeftActive = now - leftLastActive;
+  const timeSinceRightActive = now - rightLastActive;
+  
+  if (timeSinceLeftActive < SYNC_WINDOW_MS && timeSinceRightActive < SYNC_WINDOW_MS) {
+    // Both oars active recently - dampen turning significantly
+    // The closer in time, the more dampening
+    const syncFactor = Math.max(timeSinceLeftActive, timeSinceRightActive) / SYNC_WINDOW_MS;
+    // syncFactor is 0 when perfectly synced, 1 when at edge of window
+    // Dampen differential more when synced (multiply by 0.2 to 0.7)
+    const dampenFactor = 0.2 + (syncFactor * 0.5);
+    differential *= dampenFactor;
+  } else {
+    // Single oar rowing - apply normal differential scaling
+    differential *= 0.7;
+  }
 
   // Apply yaw (heading change) based on differential
   const yawChange = differential * TURN_SCALE * dt;
@@ -50,8 +84,7 @@ export function stepShip(
   while (ship.heading < 0) ship.heading += Math.PI * 2;
   while (ship.heading >= Math.PI * 2) ship.heading -= Math.PI * 2;
 
-  // Apply thrust in the direction of heading (or opposite for backward)
-  // Note: heading 0 = ship pointing up (negative Y), so we offset by -PI/2
+  // Apply thrust in the direction of heading
   const thrustAngle = ship.heading - Math.PI / 2;
   const thrustMagnitude = totalPower * THRUST_SCALE * 0.6 * dt;
   const thrustX = Math.cos(thrustAngle) * thrustMagnitude;
@@ -81,5 +114,7 @@ export function stepShip(
   return {
     left: left * POWER_DECAY,
     right: right * POWER_DECAY,
+    leftLastActive,
+    rightLastActive,
   };
 }

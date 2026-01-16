@@ -46,7 +46,7 @@ export class ShipRoom extends Room<RoomState> {
   private playerInputs: Map<string, Vec2> = new Map();
 
   /** Accumulated rowing power from all players */
-  private rowingPower: RowingPower = { left: 0, right: 0 };
+  private rowingPower: RowingPower = { left: 0, right: 0, leftLastActive: 0, rightLastActive: 0 };
 
   /** Simulation tick interval handle */
   private tickInterval: ReturnType<typeof setInterval> | null = null;
