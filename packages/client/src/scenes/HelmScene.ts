@@ -35,7 +35,7 @@ export class HelmScene implements IScene {
 
   // Ship interpolation
   private shipSnapshots: ShipSnapshot[] = [];
-  private readonly maxSnapshots = 3;
+  private readonly maxSnapshots = 10; // Need enough snapshots to cover INTERP_DELAY_MS window
 
   // Zoom level for helm view (< 1 = zoomed out)
   private readonly zoomScale = 0.5;
@@ -330,6 +330,7 @@ export class HelmScene implements IScene {
     let older: ShipSnapshot | null = null;
     let newer: ShipSnapshot | null = null;
 
+    // Find the two snapshots that bracket renderTime
     for (let i = 0; i < this.shipSnapshots.length - 1; i++) {
       if (this.shipSnapshots[i].timestamp <= renderTime &&
           this.shipSnapshots[i + 1].timestamp >= renderTime) {
@@ -339,6 +340,7 @@ export class HelmScene implements IScene {
       }
     }
 
+    // If we found a valid interpolation pair, interpolate
     if (older && newer) {
       const duration = newer.timestamp - older.timestamp;
       const elapsed = renderTime - older.timestamp;
@@ -347,13 +349,42 @@ export class HelmScene implements IScene {
       this.renderedShip.x = older.x + (newer.x - older.x) * t;
       this.renderedShip.y = older.y + (newer.y - older.y) * t;
       
+      // Interpolate heading with proper angle wrapping
       let headingDiff = newer.heading - older.heading;
       if (headingDiff > Math.PI) headingDiff -= Math.PI * 2;
       if (headingDiff < -Math.PI) headingDiff += Math.PI * 2;
       this.renderedShip.heading = older.heading + headingDiff * t;
-    } else if (this.shipSnapshots.length > 0) {
-      const latest = this.shipSnapshots[this.shipSnapshots.length - 1];
-      this.renderedShip = { x: latest.x, y: latest.y, heading: latest.heading };
+    } else {
+      // No valid pair found - extrapolate smoothly from the two most recent snapshots
+      // instead of snapping to latest (which causes jitter)
+      const len = this.shipSnapshots.length;
+      const latest = this.shipSnapshots[len - 1];
+      const prev = this.shipSnapshots[len - 2];
+      
+      // Calculate velocity from the last two snapshots
+      const dt = (latest.timestamp - prev.timestamp) / 1000;
+      if (dt > 0 && dt < 0.5) { // Sanity check: only extrapolate if dt is reasonable
+        const vx = (latest.x - prev.x) / dt;
+        const vy = (latest.y - prev.y) / dt;
+        
+        // Heading velocity with angle wrapping
+        let headingDiff = latest.heading - prev.heading;
+        if (headingDiff > Math.PI) headingDiff -= Math.PI * 2;
+        if (headingDiff < -Math.PI) headingDiff += Math.PI * 2;
+        const vHeading = headingDiff / dt;
+        
+        // Extrapolate from latest snapshot to renderTime
+        const extrapolateTime = (renderTime - latest.timestamp) / 1000;
+        // Clamp extrapolation to prevent runaway values
+        const clampedExtrapolate = Math.max(-0.2, Math.min(0.2, extrapolateTime));
+        
+        this.renderedShip.x = latest.x + vx * clampedExtrapolate;
+        this.renderedShip.y = latest.y + vy * clampedExtrapolate;
+        this.renderedShip.heading = latest.heading + vHeading * clampedExtrapolate;
+      } else {
+        // Fallback: just use latest snapshot
+        this.renderedShip = { x: latest.x, y: latest.y, heading: latest.heading };
+      }
     }
   }
 
