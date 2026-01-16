@@ -107,6 +107,7 @@ export class RowingGesture {
 
   /**
    * Gets canvas-relative coordinates from a pointer event
+   * Returns coordinates in CSS pixels (matching PixiJS logical coordinates)
    */
   private getCanvasCoords(e: PointerEvent): { x: number; y: number } {
     const rect = this.canvas.getBoundingClientRect();
@@ -118,6 +119,7 @@ export class RowingGesture {
 
   /**
    * Determines if a position is on the left half of the canvas
+   * Uses CSS pixel coordinates
    */
   private isLeftHalf(x: number): boolean {
     const rect = this.canvas.getBoundingClientRect();

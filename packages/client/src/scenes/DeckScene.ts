@@ -38,6 +38,9 @@ export class DeckScene implements IScene {
   // Joystick visual feedback
   private joystickGraphics: Graphics | null = null;
 
+  // Debug zone overlay
+  private debugZoneOverlay: Graphics | null = null;
+
   // World container for camera follow
   private worldContainer: Container | null = null;
 
@@ -88,6 +91,10 @@ export class DeckScene implements IScene {
     // Create joystick visual graphics (added to main container, not world container)
     this.joystickGraphics = new Graphics();
     this.container.addChild(this.joystickGraphics);
+
+    // Create debug zone overlay to visualize joystick activation zone
+    // this.debugZoneOverlay = new Graphics();
+    // this.container.addChild(this.debugZoneOverlay);
 
     // Add a label to identify the scene (temporary, for debugging)
     this.label = new Text({
@@ -183,6 +190,12 @@ export class DeckScene implements IScene {
       this.joystickGraphics = null;
     }
 
+    // Clean up debug zone overlay
+    if (this.debugZoneOverlay) {
+      this.debugZoneOverlay.destroy();
+      this.debugZoneOverlay = null;
+    }
+
     // Clean up player sprite
     if (this.localPlayerSprite) {
       this.localPlayerSprite.destroy();
@@ -243,8 +256,14 @@ export class DeckScene implements IScene {
     // Update camera to follow player
     this.updateCamera(ctx);
 
+    // Update joystick activation zone (in case screen resized)
+    this.updateJoystickZone(ctx);
+
     // Update joystick visual feedback
     this.updateJoystickVisuals();
+
+    // Update debug zone overlay
+    this.updateDebugZoneOverlay(ctx);
 
     // Update network client (for rate-limited sending)
     if (ctx.netClient) {
@@ -444,6 +463,58 @@ export class DeckScene implements IScene {
   }
 
   /**
+   * Updates debug zone overlay to show joystick activation zone
+   */
+  private updateDebugZoneOverlay(ctx: GameContext): void {
+    if (!this.debugZoneOverlay) return;
+
+    this.debugZoneOverlay.clear();
+
+    // Draw the joystick activation zone (bottom-left quadrant)
+    const w = ctx.app.screen.width;
+    const h = ctx.app.screen.height;
+    const zoneX = 0;
+    const zoneY = h / 2;
+    const zoneW = w / 2;
+    const zoneH = h / 2;
+
+    // Draw zone border
+    this.debugZoneOverlay.rect(zoneX, zoneY, zoneW, zoneH);
+    this.debugZoneOverlay.stroke({ color: 0xFF00FF, width: 3, alpha: 0.8 });
+
+    // Draw corner markers to make the zone more visible
+    const markerSize = 20;
+    
+    // Top-left corner of zone
+    this.debugZoneOverlay.moveTo(zoneX, zoneY + markerSize);
+    this.debugZoneOverlay.lineTo(zoneX, zoneY);
+    this.debugZoneOverlay.lineTo(zoneX + markerSize, zoneY);
+    this.debugZoneOverlay.stroke({ color: 0xFF00FF, width: 4, alpha: 1 });
+
+    // Top-right corner of zone
+    this.debugZoneOverlay.moveTo(zoneX + zoneW - markerSize, zoneY);
+    this.debugZoneOverlay.lineTo(zoneX + zoneW, zoneY);
+    this.debugZoneOverlay.lineTo(zoneX + zoneW, zoneY + markerSize);
+    this.debugZoneOverlay.stroke({ color: 0xFF00FF, width: 4, alpha: 1 });
+
+    // Bottom-left corner of zone
+    this.debugZoneOverlay.moveTo(zoneX, zoneY + zoneH - markerSize);
+    this.debugZoneOverlay.lineTo(zoneX, zoneY + zoneH);
+    this.debugZoneOverlay.lineTo(zoneX + markerSize, zoneY + zoneH);
+    this.debugZoneOverlay.stroke({ color: 0xFF00FF, width: 4, alpha: 1 });
+
+    // Bottom-right corner of zone
+    this.debugZoneOverlay.moveTo(zoneX + zoneW - markerSize, zoneY + zoneH);
+    this.debugZoneOverlay.lineTo(zoneX + zoneW, zoneY + zoneH);
+    this.debugZoneOverlay.lineTo(zoneX + zoneW, zoneY + zoneH - markerSize);
+    this.debugZoneOverlay.stroke({ color: 0xFF00FF, width: 4, alpha: 1 });
+
+    // Also draw the full screen bounds for reference
+    this.debugZoneOverlay.rect(0, 0, w, h);
+    this.debugZoneOverlay.stroke({ color: 0x00FFFF, width: 2, alpha: 0.5 });
+  }
+
+  /**
    * Sets up the floating joystick with activation zone
    */
   private setupJoystick(ctx: GameContext): void {
@@ -461,6 +532,22 @@ export class DeckScene implements IScene {
       50,  // maxRadius
       0.1  // deadzone
     );
+  }
+
+  /**
+   * Updates the joystick activation zone to match current screen size
+   */
+  private updateJoystickZone(ctx: GameContext): void {
+    if (!this.joystick) return;
+    
+    const zone: ActivationZone = {
+      x: 0,
+      y: ctx.app.screen.height / 2,
+      width: ctx.app.screen.width / 2,
+      height: ctx.app.screen.height / 2,
+    };
+    
+    this.joystick.setActivationZone(zone);
   }
 
   /**

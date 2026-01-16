@@ -154,6 +154,7 @@ export class FloatingJoystick {
 
   /**
    * Gets canvas-relative coordinates from a pointer event
+   * Returns coordinates in CSS pixels (matching PixiJS logical coordinates)
    */
   private getCanvasCoords(e: PointerEvent): Vec2 {
     const rect = this.canvas.getBoundingClientRect();

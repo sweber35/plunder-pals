@@ -29,6 +29,7 @@ export class HelmScene implements IScene {
   private coordsLabel: Text | null = null;
   private rowingLabel: Text | null = null;
   private worldContainer: Container | null = null;
+  private debugZoneOverlay: Graphics | null = null;
 
   // Input
   private rowingGesture: RowingGesture | null = null;
@@ -112,6 +113,9 @@ export class HelmScene implements IScene {
     // Set up network state listeners
     this.setupNetworkListeners(ctx);
 
+    // Create debug zone overlay (shows touch input zones)
+    // this.createDebugZoneOverlay(ctx);
+
     // Initial camera update
     this.updateCamera(ctx);
   }
@@ -186,6 +190,44 @@ export class HelmScene implements IScene {
     this.container.addChild(this.shipSprite);
   }
 
+  /**
+   * Creates debug overlay showing touch input zones
+   */
+  private createDebugZoneOverlay(ctx: GameContext): void {
+    this.debugZoneOverlay = new Graphics();
+    this.container.addChild(this.debugZoneOverlay);
+    this.updateDebugZoneOverlay(ctx);
+  }
+
+  /**
+   * Updates the debug zone overlay to match current screen size
+   */
+  private updateDebugZoneOverlay(ctx: GameContext): void {
+    if (!this.debugZoneOverlay) return;
+    
+    this.debugZoneOverlay.clear();
+    
+    const w = ctx.app.screen.width;
+    const h = ctx.app.screen.height;
+    const halfW = w / 2;
+    
+    // Draw left zone border (red)
+    this.debugZoneOverlay.rect(0, 0, halfW, h);
+    this.debugZoneOverlay.stroke({ color: 0xFF0000, width: 3, alpha: 0.7 });
+    
+    // Draw right zone border (green)
+    this.debugZoneOverlay.rect(halfW, 0, halfW, h);
+    this.debugZoneOverlay.stroke({ color: 0x00FF00, width: 3, alpha: 0.7 });
+    
+    // Draw center divider line (yellow)
+    this.debugZoneOverlay.moveTo(halfW, 0);
+    this.debugZoneOverlay.lineTo(halfW, h);
+    this.debugZoneOverlay.stroke({ color: 0xFFFF00, width: 2, alpha: 0.8 });
+    
+    // Add zone labels
+    // Note: We can't easily add text to Graphics, so just use the borders
+  }
+
   exit(_ctx: GameContext): void {
     // Unsubscribe from ship state updates
     if (this.unsubscribeShipState) {
@@ -208,6 +250,10 @@ export class HelmScene implements IScene {
       this.worldContainer.destroy();
       this.worldContainer = null;
     }
+    if (this.debugZoneOverlay) {
+      this.debugZoneOverlay.destroy();
+      this.debugZoneOverlay = null;
+    }
     this.container.removeChildren();
     this.label = null;
     this.coordsLabel = null;
@@ -224,6 +270,9 @@ export class HelmScene implements IScene {
 
     // Update camera to follow ship (world rotates around ship)
     this.updateCamera(ctx);
+
+    // Update debug zone overlay (in case screen resized)
+    this.updateDebugZoneOverlay(ctx);
 
     // Update coordinates display
     if (this.coordsLabel) {
