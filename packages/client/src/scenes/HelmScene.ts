@@ -40,15 +40,19 @@ export class HelmScene implements IScene {
   // Interpolated ship state for rendering
   private renderedShip = { x: 0, y: 0, heading: 0 };
 
+  // Cleanup function for ship state subscription
+  private unsubscribeShipState: (() => void) | null = null;
+
   enter(ctx: GameContext, _params?: unknown): void {
     // Create world container for camera transformations
+    // The world rotates around the ship, so we need a pivot point
     this.worldContainer = new Container();
     this.container.addChild(this.worldContainer);
 
-    // Create ocean background with grid
+    // Create ocean background with grid (added to worldContainer - rotates with world)
     this.createOceanWithGrid();
 
-    // Create ship sprite (added to worldContainer)
+    // Create ship sprite (added to main container - stays fixed at screen center)
     this.createShipSprite();
 
     // Add UI elements (added to main container, not affected by camera)
@@ -146,11 +150,9 @@ export class HelmScene implements IScene {
   }
 
   /**
-   * Creates the ship sprite
+   * Creates the ship sprite - fixed at screen center, always pointing up
    */
   private createShipSprite(): void {
-    if (!this.worldContainer) return;
-
     this.shipSprite = new Graphics();
     
     // Draw hull - brown triangle pointing up
@@ -177,10 +179,16 @@ export class HelmScene implements IScene {
     ]);
     this.shipSprite.fill({ color: 0xFFFFFF });
 
-    this.worldContainer.addChild(this.shipSprite);
+    // Ship is added to main container (not worldContainer) so it stays fixed
+    this.container.addChild(this.shipSprite);
   }
 
   exit(_ctx: GameContext): void {
+    // Unsubscribe from ship state updates
+    if (this.unsubscribeShipState) {
+      this.unsubscribeShipState();
+      this.unsubscribeShipState = null;
+    }
     if (this.rowingGesture) {
       this.rowingGesture.destroy();
       this.rowingGesture = null;
@@ -211,14 +219,7 @@ export class HelmScene implements IScene {
     // Update ship interpolation from network
     this.updateShipInterpolation();
 
-    // Update ship sprite position
-    if (this.shipSprite) {
-      this.shipSprite.x = this.renderedShip.x;
-      this.shipSprite.y = this.renderedShip.y;
-      this.shipSprite.rotation = this.renderedShip.heading;
-    }
-
-    // Update camera to follow ship
+    // Update camera to follow ship (world rotates around ship)
     this.updateCamera(ctx);
 
     // Update coordinates display
@@ -234,7 +235,9 @@ export class HelmScene implements IScene {
   }
 
   /**
-   * Updates camera to follow ship
+   * Updates camera so the world rotates around the ship.
+   * Ship stays fixed at screen center, always pointing up.
+   * World translates and rotates to show ship's perspective.
    */
   private updateCamera(ctx: GameContext): void {
     if (!this.worldContainer) return;
@@ -242,18 +245,36 @@ export class HelmScene implements IScene {
     const screenCenterX = ctx.app.screen.width / 2;
     const screenCenterY = ctx.app.screen.height / 2;
 
-    // Position world so ship appears at screen center
-    this.worldContainer.x = screenCenterX - this.renderedShip.x;
-    this.worldContainer.y = screenCenterY - this.renderedShip.y;
+    // Position ship sprite at screen center (it doesn't rotate)
+    if (this.shipSprite) {
+      this.shipSprite.x = screenCenterX;
+      this.shipSprite.y = screenCenterY;
+    }
+
+    // Rotate world around the ship's position
+    // We need to:
+    // 1. Translate world so ship position is at origin
+    // 2. Rotate by negative heading (so world rotates opposite to ship's heading)
+    // 3. Translate to screen center
+    
+    // Set pivot to ship's world position
+    this.worldContainer.pivot.x = this.renderedShip.x;
+    this.worldContainer.pivot.y = this.renderedShip.y;
+    
+    // Position world container at screen center
+    this.worldContainer.x = screenCenterX;
+    this.worldContainer.y = screenCenterY;
+    
+    // Rotate world opposite to ship heading (so ship appears to always face up)
+    this.worldContainer.rotation = -this.renderedShip.heading;
   }
 
   private setupNetworkListeners(ctx: GameContext): void {
-    const room = ctx.netClient?.getRoom();
-    console.log('HelmScene: Setting up network listeners, room:', room ? 'connected' : 'not connected');
+    console.log('HelmScene: Setting up network listeners');
     
-    if (!room) {
+    if (!ctx.netClient) {
       this.renderedShip = { x: 0, y: 0, heading: 0 };
-      console.log('HelmScene: No room connection, using default position');
+      console.log('HelmScene: No network client, using default position');
       return;
     }
 
@@ -261,8 +282,8 @@ export class HelmScene implements IScene {
     this.renderedShip = { x: 0, y: 0, heading: 0 };
     this.pushShipSnapshot(0, 0, 0);
     
-    // Listen for ship state via custom message (workaround for nested schema sync issue)
-    room.onMessage('ship/state', (data: { x: number; y: number; heading: number; vx: number; vy: number }) => {
+    // Subscribe to ship state updates via NetworkClient
+    this.unsubscribeShipState = ctx.netClient.onShipState((data) => {
       const { x, y, heading } = data;
       
       // Only push if values are valid and changed
@@ -274,7 +295,7 @@ export class HelmScene implements IScene {
       }
     });
     
-    console.log('HelmScene: ship/state message listener attached');
+    console.log('HelmScene: Subscribed to ship state updates');
   }
 
   private pushShipSnapshot(x: number, y: number, heading: number): void {
