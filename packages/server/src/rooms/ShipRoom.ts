@@ -184,9 +184,9 @@ export class ShipRoom extends Room<RoomState> {
     this.rowingPower = stepShip(this.state.ship, this.rowingPower, dt);
     
     // Log if ship moved
-    if (this.state.ship.x !== prevX || this.state.ship.y !== prevY) {
-      console.log(`⛵ Ship moved to (${this.state.ship.x.toFixed(1)}, ${this.state.ship.y.toFixed(1)}) vel=(${this.state.ship.vx.toFixed(1)}, ${this.state.ship.vy.toFixed(1)})`);
-    }
+    // if (this.state.ship.x !== prevX || this.state.ship.y !== prevY) {
+    //   console.log(`⛵ Ship moved to (${this.state.ship.x.toFixed(1)}, ${this.state.ship.y.toFixed(1)}) vel=(${this.state.ship.vx.toFixed(1)}, ${this.state.ship.vy.toFixed(1)})`);
+    // }
     
     // Broadcast ship state via custom message (workaround for nested schema sync issue)
     this.broadcast('ship/state', {
