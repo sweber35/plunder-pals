@@ -146,14 +146,18 @@ export class ShipRoom extends Room<RoomState> {
     left = Math.max(-1, Math.min(1, left));
     right = Math.max(-1, Math.min(1, right));
 
+    // If input direction opposes current power direction, reset that side's power
+    // This makes direction changes feel more responsive
+    if (left !== 0 && Math.sign(left) !== Math.sign(this.rowingPower.left)) {
+      this.rowingPower.left = 0;
+    }
+    if (right !== 0 && Math.sign(right) !== Math.sign(this.rowingPower.right)) {
+      this.rowingPower.right = 0;
+    }
+
     // Accumulate rowing power
     this.rowingPower.left += left;
     this.rowingPower.right += right;
-    
-    // Debug log when receiving non-zero input
-    // if (left !== 0 || right !== 0) {
-    //   console.log(`🚣 Rowing input: L=${left.toFixed(2)} R=${right.toFixed(2)} | Power: L=${this.rowingPower.left.toFixed(2)} R=${this.rowingPower.right.toFixed(2)}`);
-    // }
   }
 
   /**
