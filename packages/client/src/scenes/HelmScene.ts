@@ -173,7 +173,7 @@ export class HelmScene implements IScene {
     // Uncomment to enable: this.debugZoneOverlay = new Graphics(); this.container.addChild(this.debugZoneOverlay);
 
     // Ship collision debug - uncomment to enable:
-    this.shipCollisionDebug!.visible = true;
+    this.shipCollisionDebug!.visible = false;
 
     // Initial camera update
     this.updateCamera(ctx);
