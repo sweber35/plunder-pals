@@ -33,6 +33,8 @@ export class FloatingJoystick {
   private boundPointerMove: (e: PointerEvent) => void;
   private boundPointerUp: (e: PointerEvent) => void;
   private boundPointerCancel: (e: PointerEvent) => void;
+  private boundPointerLeave: (e: PointerEvent) => void;
+  private boundLostPointerCapture: (e: PointerEvent) => void;
 
   /**
    * Creates a new FloatingJoystick
@@ -57,12 +59,16 @@ export class FloatingJoystick {
     this.boundPointerMove = this.onPointerMove.bind(this);
     this.boundPointerUp = this.onPointerUp.bind(this);
     this.boundPointerCancel = this.onPointerCancel.bind(this);
+    this.boundPointerLeave = this.onPointerLeave.bind(this);
+    this.boundLostPointerCapture = this.onLostPointerCapture.bind(this);
 
     // Attach event listeners
     this.canvas.addEventListener('pointerdown', this.boundPointerDown);
     this.canvas.addEventListener('pointermove', this.boundPointerMove);
     this.canvas.addEventListener('pointerup', this.boundPointerUp);
     this.canvas.addEventListener('pointercancel', this.boundPointerCancel);
+    this.canvas.addEventListener('pointerleave', this.boundPointerLeave);
+    this.canvas.addEventListener('lostpointercapture', this.boundLostPointerCapture);
   }
 
   /**
@@ -137,6 +143,8 @@ export class FloatingJoystick {
     this.canvas.removeEventListener('pointermove', this.boundPointerMove);
     this.canvas.removeEventListener('pointerup', this.boundPointerUp);
     this.canvas.removeEventListener('pointercancel', this.boundPointerCancel);
+    this.canvas.removeEventListener('pointerleave', this.boundPointerLeave);
+    this.canvas.removeEventListener('lostpointercapture', this.boundLostPointerCapture);
   }
 
   /**
@@ -207,6 +215,24 @@ export class FloatingJoystick {
    * Handles pointer cancel events
    */
   private onPointerCancel(e: PointerEvent): void {
+    if (e.pointerId !== this.activePointerId) return;
+
+    this.deactivate(e.pointerId);
+  }
+
+  /**
+   * Handles pointer leave events (trackpad may fire this instead of pointerup)
+   */
+  private onPointerLeave(e: PointerEvent): void {
+    if (e.pointerId !== this.activePointerId) return;
+
+    this.deactivate(e.pointerId);
+  }
+
+  /**
+   * Handles lost pointer capture events (fallback for when capture is lost)
+   */
+  private onLostPointerCapture(e: PointerEvent): void {
     if (e.pointerId !== this.activePointerId) return;
 
     this.deactivate(e.pointerId);

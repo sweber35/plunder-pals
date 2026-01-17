@@ -409,6 +409,7 @@ export class DeckScene implements IScene {
     if (!this.joystick || !this.collisionSystem || !this.localPlayerSprite) return;
 
     const state = this.joystick.getState();
+    const isJoystickActive = state.active;
     const isMoving = state.active && (state.vec.x !== 0 || state.vec.y !== 0);
     
     // Send input to server only when:
@@ -417,14 +418,14 @@ export class DeckScene implements IScene {
     if (ctx.netClient) {
       if (isMoving) {
         ctx.netClient.sendMove(state.vec);
-      } else if (this.wasJoystickActive) {
+      } else if (this.wasJoystickActive && !isJoystickActive) {
         // Joystick was just released - send zero to stop movement
         ctx.netClient.sendMove({ x: 0, y: 0 });
       }
     }
     
-    // Track joystick state for next frame
-    this.wasJoystickActive = isMoving;
+    // Track joystick active state (not just moving) for next frame
+    this.wasJoystickActive = isJoystickActive;
     
     if (isMoving) {
       // Calculate movement delta
