@@ -778,19 +778,11 @@ export class ShipRoom extends Room<RoomState> {
       return;
     }
 
-    // Check if already revealed
-    if (treasure.revealed) {
-      client.send('treasure/digResult', {
-        tileX,
-        tileY,
-        success: false,
-        reason: 'already_revealed' as DigFailReason,
-      });
-      return;
-    }
+    // Check if already revealed - still allow digging, just no treasure
+    const alreadyRevealed = treasure.revealed;
 
     // Check if this is the treasure tile
-    if (tileX === treasure.tileX && tileY === treasure.tileY) {
+    if (!alreadyRevealed && tileX === treasure.tileX && tileY === treasure.tileY) {
       // Found the treasure!
       treasure.revealed = true;
       client.send('treasure/digResult', {
