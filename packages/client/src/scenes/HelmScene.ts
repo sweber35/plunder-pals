@@ -457,7 +457,7 @@ export class HelmScene implements IScene {
   /**
    * Process players from network message - renders remote players only (excludes local player)
    */
-  private processPlayersFromMessage(ctx: GameContext, players: Array<{ id: string; x: number; y: number; heading: number; mode: string }>): void {
+  private processPlayersFromMessage(ctx: GameContext, players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string }>): void {
     const currentPlayerIds = new Set<string>();
     
     for (const player of players) {
@@ -468,28 +468,36 @@ export class HelmScene implements IScene {
         continue;
       }
       
-      // Handle remote player
-      if (!this.remotePlayerSprites.has(player.id)) {
-        // Create sprite for new remote player
-        console.log(`HelmScene: Creating sprite for remote player ${player.id} at (${player.x}, ${player.y})`);
-        this.createRemotePlayerSprite(player.id);
-        
-        // Create interpolation buffer
-        const buffer = new InterpolationBuffer();
-        buffer.push(player.x, player.y, Date.now());
-        ctx.interpolationBuffers.set(player.id, buffer);
-      } else {
-        // Update existing remote player's interpolation buffer
-        const buf = ctx.interpolationBuffers.get(player.id);
-        if (buf) {
-          buf.push(player.x, player.y, Date.now());
+      // Handle remote player - only render if they're on ship
+      if (player.surface === 'ship') {
+        if (!this.remotePlayerSprites.has(player.id)) {
+          // Create sprite for new remote player
+          console.log(`HelmScene: Creating sprite for remote player ${player.id} at (${player.deckX}, ${player.deckY})`);
+          this.createRemotePlayerSprite(player.id);
+          
+          // Create interpolation buffer
+          const buffer = new InterpolationBuffer();
+          buffer.push(player.deckX, player.deckY, Date.now());
+          ctx.interpolationBuffers.set(player.id, buffer);
+        } else {
+          // Update existing remote player's interpolation buffer
+          const buf = ctx.interpolationBuffers.get(player.id);
+          if (buf) {
+            buf.push(player.deckX, player.deckY, Date.now());
+          }
         }
-      }
-      
-      // Update remote player rotation directly (no interpolation needed for heading)
-      const sprite = this.remotePlayerSprites.get(player.id);
-      if (sprite) {
-        sprite.rotation = player.heading;
+        
+        // Update remote player rotation directly (no interpolation needed for heading)
+        const sprite = this.remotePlayerSprites.get(player.id);
+        if (sprite) {
+          sprite.rotation = player.heading;
+        }
+      } else {
+        // Player is not on ship, remove their sprite if it exists
+        if (this.remotePlayerSprites.has(player.id)) {
+          this.removeRemotePlayerSprite(player.id);
+          ctx.interpolationBuffers.delete(player.id);
+        }
       }
     }
     

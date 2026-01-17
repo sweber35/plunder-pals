@@ -1,14 +1,18 @@
 import { Container, Graphics } from 'pixi.js';
 import type { POI } from '@plunder-pals/shared';
+import type { RuntimePOI } from '../input/POIProximityDetector.js';
 
 /**
  * POIRenderer renders Point of Interest markers on the ship deck.
  * Each POI is rendered as a colored circle/shape based on its kind.
+ * Supports both static POIs and runtime/dynamic POIs.
  */
 export class POIRenderer {
   private container: Container;
   private poiGraphics: Map<string, Graphics> = new Map();
   private pois: POI[];
+  private runtimePOIs: RuntimePOI[] = [];
+  private runtimeContainer: Container;
 
   // Colors for different POI types
   private static readonly POI_COLORS: Record<POI['kind'], number> = {
@@ -17,11 +21,14 @@ export class POIRenderer {
     other: 0x9B59B6,   // Purple for other POIs
   };
 
-
+  // Color for boarding/anchor POI
+  private static readonly ANCHOR_COLOR = 0x3498DB; // Blue for anchor
 
   constructor(pois: POI[]) {
     this.pois = pois;
     this.container = new Container();
+    this.runtimeContainer = new Container();
+    this.container.addChild(this.runtimeContainer);
     this.renderPOIs();
   }
 
@@ -33,7 +40,15 @@ export class POIRenderer {
   }
 
   /**
-   * Renders all POI markers
+   * Sets runtime/dynamic POIs and re-renders them
+   */
+  setRuntimePOIs(pois: RuntimePOI[]): void {
+    this.runtimePOIs = pois;
+    this.renderRuntimePOIs();
+  }
+
+  /**
+   * Renders all static POI markers
    */
   private renderPOIs(): void {
     for (const poi of this.pois) {
@@ -44,7 +59,20 @@ export class POIRenderer {
   }
 
   /**
-   * Creates graphics for a single POI
+   * Renders runtime POI markers
+   */
+  private renderRuntimePOIs(): void {
+    // Clear existing runtime graphics
+    this.runtimeContainer.removeChildren();
+
+    for (const poi of this.runtimePOIs) {
+      const graphics = this.createRuntimePOIGraphics(poi);
+      this.runtimeContainer.addChild(graphics);
+    }
+  }
+
+  /**
+   * Creates graphics for a single static POI
    */
   private createPOIGraphics(poi: POI): Graphics {
     const graphics = new Graphics();
@@ -66,6 +94,85 @@ export class POIRenderer {
     this.drawPOIIcon(graphics, poi);
 
     return graphics;
+  }
+
+  /**
+   * Creates graphics for a runtime POI (like boarding anchor)
+   */
+  private createRuntimePOIGraphics(poi: RuntimePOI): Graphics {
+    const graphics = new Graphics();
+
+    // Check if this is a boarding POI
+    if (poi.id === 'boarding') {
+      this.drawAnchorPOI(graphics, poi);
+    } else {
+      // Default runtime POI rendering
+      const color = POIRenderer.POI_COLORS.other;
+      graphics.circle(poi.x, poi.y, poi.radius + 4);
+      graphics.fill({ color: 0xFFFFFF, alpha: 0.3 });
+      graphics.circle(poi.x, poi.y, poi.radius);
+      graphics.fill({ color, alpha: 0.8 });
+      graphics.circle(poi.x, poi.y, poi.radius);
+      graphics.stroke({ color: 0xFFFFFF, width: 2, alpha: 0.6 });
+    }
+
+    return graphics;
+  }
+
+  /**
+   * Draws an anchor POI for boarding
+   */
+  private drawAnchorPOI(graphics: Graphics, poi: RuntimePOI): void {
+    const { x, y, radius } = poi;
+    const color = POIRenderer.ANCHOR_COLOR;
+
+    // Draw outer glow/highlight circle
+    graphics.circle(x, y, radius + 4);
+    graphics.fill({ color: 0xFFFFFF, alpha: 0.3 });
+
+    // Draw main POI circle
+    graphics.circle(x, y, radius);
+    graphics.fill({ color, alpha: 0.8 });
+
+    // Draw border
+    graphics.circle(x, y, radius);
+    graphics.stroke({ color: 0xFFFFFF, width: 2, alpha: 0.6 });
+
+    // Draw anchor icon
+    this.drawAnchorIcon(graphics, x, y, radius);
+  }
+
+  /**
+   * Draws an anchor icon
+   */
+  private drawAnchorIcon(graphics: Graphics, x: number, y: number, radius: number): void {
+    const scale = radius / 16;
+    
+    graphics.stroke({ color: 0xFFFFFF, width: 2 * scale });
+
+    // Anchor ring at top
+    graphics.circle(x, y - 6 * scale, 3 * scale);
+    graphics.stroke();
+
+    // Vertical shaft
+    graphics.moveTo(x, y - 3 * scale);
+    graphics.lineTo(x, y + 8 * scale);
+    graphics.stroke();
+
+    // Horizontal bar (stock)
+    graphics.moveTo(x - 5 * scale, y);
+    graphics.lineTo(x + 5 * scale, y);
+    graphics.stroke();
+
+    // Left arm (fluke)
+    graphics.moveTo(x - 6 * scale, y + 8 * scale);
+    graphics.lineTo(x, y + 4 * scale);
+    graphics.stroke();
+
+    // Right arm (fluke)
+    graphics.moveTo(x + 6 * scale, y + 8 * scale);
+    graphics.lineTo(x, y + 4 * scale);
+    graphics.stroke();
   }
 
   /**
@@ -164,7 +271,8 @@ export class POIRenderer {
   /**
    * Returns the POI at the given world coordinates, if any
    */
-  getPOIAt(worldX: number, worldY: number): POI | null {
+  getPOIAt(worldX: number, worldY: number): POI | RuntimePOI | null {
+    // Check static POIs
     for (const poi of this.pois) {
       const dx = worldX - poi.x;
       const dy = worldY - poi.y;
@@ -174,21 +282,40 @@ export class POIRenderer {
         return poi;
       }
     }
+
+    // Check runtime POIs
+    for (const poi of this.runtimePOIs) {
+      const dx = worldX - poi.x;
+      const dy = worldY - poi.y;
+      const distance = Math.sqrt(dx * dx + dy * dy);
+      
+      if (distance <= poi.radius) {
+        return poi;
+      }
+    }
+
     return null;
   }
 
   /**
-   * Returns all POIs
+   * Returns all static POIs
    */
   getPOIs(): POI[] {
     return this.pois;
   }
 
   /**
-   * Returns the number of POIs
+   * Returns all runtime POIs
+   */
+  getRuntimePOIs(): RuntimePOI[] {
+    return this.runtimePOIs;
+  }
+
+  /**
+   * Returns the number of POIs (static + runtime)
    */
   getCount(): number {
-    return this.pois.length;
+    return this.pois.length + this.runtimePOIs.length;
   }
 
   /**
@@ -199,6 +326,7 @@ export class POIRenderer {
       graphics.destroy();
     }
     this.poiGraphics.clear();
+    this.runtimeContainer.destroy();
     this.container.destroy();
   }
 }

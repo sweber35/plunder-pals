@@ -3,11 +3,26 @@ import { RoomState } from '../state/RoomState.js';
 import { PlayerState } from '../state/PlayerState.js';
 import { POIOccupancy } from '../state/POIOccupancy.js';
 import { CollisionSystem } from '../sim/collision.js';
-import { stepPlayer } from '../sim/playerSim.js';
+import { LandCollisionSystem } from '../sim/landCollision.js';
+import { stepPlayer, type ShipPose } from '../sim/playerSim.js';
 import { stepShip, type RowingPower } from '../sim/shipSim.js';
 import { resolveShipTerrainCollision } from '../sim/shipTerrainCollision.js';
-import type { Vec2, TilemapData, WorldTerrainData } from '@plunder-pals/shared';
-import { SERVER_TICK_HZ, TILE_SIZE, SHIP_COLLISION_RADIUS, WORLD_TILE_SIZE, worldTerrain } from '@plunder-pals/shared';
+import { computeDocking, computeShoreSpawnPosition } from '../sim/docking.js';
+import type { Vec2, TilemapData, WorldTerrainData, PlayerStateData } from '@plunder-pals/shared';
+import {
+  SERVER_TICK_HZ,
+  TILE_SIZE,
+  SHIP_COLLISION_RADIUS,
+  WORLD_TILE_SIZE,
+  worldTerrain,
+  DOCK_MAX_DISTANCE_PX,
+  DOCK_INTERACT_RANGE_PX,
+  SHORE_SPAWN_INSET_PX,
+  deckToWorld,
+  vec2Distance,
+  SHIP_ORIGIN_X,
+  SHIP_ORIGIN_Y,
+} from '@plunder-pals/shared';
 
 // Hardcoded ship deck tilemap (same as client)
 const shipDeckTilemap: TilemapData = {
@@ -53,8 +68,11 @@ export class ShipRoom extends Room<RoomState> {
   /** Simulation tick interval handle */
   private tickInterval: ReturnType<typeof setInterval> | null = null;
 
-  /** Collision system for player movement */
-  private collisionSystem: CollisionSystem;
+  /** Collision system for player movement on deck */
+  private deckCollisionSystem: CollisionSystem;
+
+  /** Collision system for player movement on land */
+  private landCollisionSystem: LandCollisionSystem;
 
   /** World terrain data for ship collision */
   private worldTerrain: WorldTerrainData;
@@ -65,8 +83,9 @@ export class ShipRoom extends Room<RoomState> {
 
   constructor() {
     super();
-    this.collisionSystem = new CollisionSystem(shipDeckTilemap);
+    this.deckCollisionSystem = new CollisionSystem(shipDeckTilemap);
     this.worldTerrain = worldTerrain;
+    this.landCollisionSystem = new LandCollisionSystem(this.worldTerrain);
   }
 
   onCreate(_options: unknown): void {
@@ -102,9 +121,18 @@ export class ShipRoom extends Room<RoomState> {
     // Create player state
     const player = new PlayerState();
     player.id = client.sessionId;
-    player.x = this.spawnX;
-    player.y = this.spawnY;
-    player.mode = 'deck';
+    player.surface = 'ship';
+    player.mode = 'walk';
+    player.deckX = this.spawnX;
+    player.deckY = this.spawnY;
+    player.lastDeckX = this.spawnX;
+    player.lastDeckY = this.spawnY;
+
+    // Compute initial world coordinates from ship pose
+    const shipPose = this.getShipPose();
+    const worldPos = deckToWorld(player.deckX, player.deckY, shipPose.x, shipPose.y, shipPose.heading);
+    player.worldX = worldPos.x;
+    player.worldY = worldPos.y;
 
     // Add to room state
     this.state.players.set(client.sessionId, player);
@@ -142,6 +170,17 @@ export class ShipRoom extends Room<RoomState> {
     }
 
     console.log(`🚢 ShipRoom disposed`);
+  }
+
+  /**
+   * Gets the current ship pose for coordinate transformation.
+   */
+  private getShipPose(): ShipPose {
+    return {
+      x: this.state.ship.x,
+      y: this.state.ship.y,
+      heading: this.state.ship.heading,
+    };
   }
 
   /**
@@ -196,10 +235,19 @@ export class ShipRoom extends Room<RoomState> {
    * @param dt - Delta time in seconds
    */
   private simulationTick(dt: number): void {
+    const shipPose = this.getShipPose();
+
     // Update all players
     this.state.players.forEach((player, sessionId) => {
       const input = this.playerInputs.get(sessionId) || { x: 0, y: 0 };
-      stepPlayer(player, input, dt, this.collisionSystem);
+      stepPlayer(
+        player,
+        input,
+        dt,
+        this.deckCollisionSystem,
+        this.landCollisionSystem,
+        shipPose
+      );
     });
 
     // Update ship simulation with accumulated rowing power
@@ -232,14 +280,17 @@ export class ShipRoom extends Room<RoomState> {
     });
     
     // Broadcast all player positions via custom message (workaround for schema sync issue)
-    const playersData: Array<{ id: string; x: number; y: number; heading: number; mode: string }> = [];
+    const playersData: PlayerStateData[] = [];
     this.state.players.forEach((player, sessionId) => {
       playersData.push({
         id: sessionId,
-        x: player.x,
-        y: player.y,
-        heading: player.heading,
         mode: player.mode,
+        surface: player.surface,
+        deckX: player.deckX,
+        deckY: player.deckY,
+        worldX: player.worldX,
+        worldY: player.worldY,
+        heading: player.heading,
       });
     });
     this.broadcast('players/state', { players: playersData });
@@ -263,6 +314,13 @@ export class ShipRoom extends Room<RoomState> {
    * Handles a player requesting to interact with a POI
    */
   private handlePOIInteract(client: Client, poiId: string): void {
+    // Handle boarding POI separately (non-exclusive)
+    if (poiId === 'boarding') {
+      this.handleBoardingInteract(client);
+      return;
+    }
+
+    // Handle exclusive POIs (like wheel)
     const occupancy = this.state.poiOccupancy.get(poiId);
     if (!occupancy) {
       client.send('server/poi-denied', { poiId, reason: 'unknown_poi' });
@@ -298,9 +356,121 @@ export class ShipRoom extends Room<RoomState> {
   }
 
   /**
+   * Handles boarding POI interaction (non-exclusive, surface transition)
+   */
+  private handleBoardingInteract(client: Client): void {
+    const player = this.state.players.get(client.sessionId);
+    if (!player) {
+      client.send('server/poi-denied', { poiId: 'boarding', reason: 'invalid_state' });
+      return;
+    }
+
+    const shipPose = this.getShipPose();
+
+    // Compute docking status
+    const docking = computeDocking(
+      shipPose.x,
+      shipPose.y,
+      this.worldTerrain,
+      DOCK_MAX_DISTANCE_PX
+    );
+
+    if (!docking.dockable) {
+      client.send('server/poi-denied', { poiId: 'boarding', reason: 'not_dockable' });
+      return;
+    }
+
+    // Validate player is within interaction range
+    let playerWorldPos: Vec2;
+    if (player.surface === 'ship') {
+      playerWorldPos = deckToWorld(
+        player.deckX,
+        player.deckY,
+        shipPose.x,
+        shipPose.y,
+        shipPose.heading
+      );
+    } else {
+      playerWorldPos = { x: player.worldX, y: player.worldY };
+    }
+
+    // Compute boarding POI position based on surface
+    let poiWorldPos: Vec2;
+    if (player.surface === 'ship') {
+      // POI is on ship edge facing shoreline - approximate as ship center for range check
+      poiWorldPos = { x: shipPose.x, y: shipPose.y };
+    } else {
+      // POI is at shoreline
+      poiWorldPos = { x: docking.shorelineWorldX, y: docking.shorelineWorldY };
+    }
+
+    const distance = vec2Distance(playerWorldPos, poiWorldPos);
+    if (distance > DOCK_INTERACT_RANGE_PX + 64) { // Add some tolerance
+      client.send('server/poi-denied', { poiId: 'boarding', reason: 'out_of_range' });
+      return;
+    }
+
+    // Toggle surface
+    if (player.surface === 'ship') {
+      // Disembark: ship -> land
+      const spawnPos = computeShoreSpawnPosition(
+        docking.shorelineWorldX,
+        docking.shorelineWorldY,
+        docking.shoreNormalX,
+        docking.shoreNormalY,
+        SHORE_SPAWN_INSET_PX
+      );
+
+      // Resolve spawn position to ensure it's on valid land
+      const resolvedSpawn = this.landCollisionSystem.resolveCircle(spawnPos.x, spawnPos.y, 12);
+
+      player.surface = 'land';
+      player.worldX = resolvedSpawn.x;
+      player.worldY = resolvedSpawn.y;
+      // Keep lastDeckX/Y for when they board back
+    } else {
+      // Board: land -> ship
+      player.surface = 'ship';
+      
+      // Restore to last deck position or default to ship edge
+      if (player.lastDeckX !== 0 || player.lastDeckY !== 0) {
+        player.deckX = player.lastDeckX;
+        player.deckY = player.lastDeckY;
+      } else {
+        // Default spawn near ship edge facing land
+        player.deckX = SHIP_ORIGIN_X;
+        player.deckY = SHIP_ORIGIN_Y + 48; // Near bottom of deck
+      }
+
+      // Update last deck position
+      player.lastDeckX = player.deckX;
+      player.lastDeckY = player.deckY;
+
+      // Update world coordinates
+      const worldPos = deckToWorld(
+        player.deckX,
+        player.deckY,
+        shipPose.x,
+        shipPose.y,
+        shipPose.heading
+      );
+      player.worldX = worldPos.x;
+      player.worldY = worldPos.y;
+    }
+
+    // Grant the interaction (no occupancy tracking for boarding)
+    client.send('server/poi-granted', { poiId: 'boarding' });
+
+    console.log(`⚓ Player ${client.sessionId} ${player.surface === 'land' ? 'disembarked' : 'boarded'}`);
+  }
+
+  /**
    * Handles a player releasing a POI
    */
   private handlePOIRelease(client: Client, poiId: string): void {
+    // Boarding POI doesn't need release handling
+    if (poiId === 'boarding') return;
+
     const occupancy = this.state.poiOccupancy.get(poiId);
     if (!occupancy) return;
 
@@ -314,7 +484,7 @@ export class ShipRoom extends Room<RoomState> {
     // Update player mode if it's the wheel
     const player = this.state.players.get(client.sessionId);
     if (player && poiId === 'wheel') {
-      player.mode = 'deck';
+      player.mode = 'walk';
     }
 
     // Broadcast status to all clients

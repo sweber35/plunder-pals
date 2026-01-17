@@ -4,12 +4,15 @@ import { POI_ACTION_TEXT } from '@plunder-pals/shared';
 import type { POI } from '@plunder-pals/shared';
 import type { GameContext } from '../game/GameContext';
 import { DeckScene } from '../scenes/DeckScene';
+import { LandScene } from '../scenes/LandScene';
+import type { RuntimePOI } from '../input/POIProximityDetector';
 
 export function App() {
-  const [currentScene, setCurrentScene] = useState<'deck' | 'helm'>('deck');
+  const [currentScene, setCurrentScene] = useState<'deck' | 'helm' | 'land'>('deck');
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [nearestPOI, setNearestPOI] = useState<POI | null>(null);
+  const [nearestPOI, setNearestPOI] = useState<POI | RuntimePOI | null>(null);
   const [isPOIOccupied, setIsPOIOccupied] = useState(false);
+  const [poiActionText, setPOIActionText] = useState<string | undefined>(undefined);
   const gameContextRef = useRef<GameContext | null>(null);
 
   const handleFullscreenToggle = useCallback(async () => {
@@ -44,18 +47,24 @@ export function App() {
     return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
   }, []);
 
-  const handleNearestPOIChange = useCallback((poi: POI | null, occupied: boolean) => {
+  const handleNearestPOIChange = useCallback((poi: POI | RuntimePOI | null, occupied: boolean, actionText?: string) => {
     setNearestPOI(poi);
     setIsPOIOccupied(occupied);
+    setPOIActionText(actionText);
   }, []);
 
   const handleInteract = useCallback(() => {
     const ctx = gameContextRef.current;
     if (!ctx) return;
 
-    const deckScene = ctx.sceneManager.getScene('deck') as DeckScene | undefined;
-    deckScene?.interactWithNearestPOI(ctx);
-  }, []);
+    if (currentScene === 'deck') {
+      const deckScene = ctx.sceneManager.getScene('deck') as DeckScene | undefined;
+      deckScene?.interactWithNearestPOI(ctx);
+    } else if (currentScene === 'land') {
+      const landScene = ctx.sceneManager.getScene('land') as LandScene | undefined;
+      landScene?.interactWithNearestPOI(ctx);
+    }
+  }, [currentScene]);
 
   const handleReturnToDeck = useCallback(() => {
     const ctx = gameContextRef.current;
@@ -64,6 +73,19 @@ export function App() {
     ctx.netClient.sendPOIRelease('wheel');
     ctx.sceneManager.setScene('deck');
   }, []);
+
+  // Get the action text for the current POI
+  const getActionText = useCallback(() => {
+    if (!nearestPOI) return '';
+    
+    // Check if it's a runtime POI with custom action text
+    if (poiActionText) {
+      return poiActionText;
+    }
+    
+    // Fall back to standard POI action text
+    return POI_ACTION_TEXT[nearestPOI.kind] || 'Interact';
+  }, [nearestPOI, poiActionText]);
 
   const buttonStyle = {
     padding: '12px 24px',
@@ -89,6 +111,9 @@ export function App() {
     ...buttonStyle,
     backgroundColor: '#d94a4a',
   };
+
+  // Show interact button in deck or land scene when near an unoccupied POI
+  const showInteractButton = (currentScene === 'deck' || currentScene === 'land') && nearestPOI && !isPOIOccupied;
 
   return (
     <div style={{ width: '100%', height: '100%', position: 'relative' }}>
@@ -117,10 +142,10 @@ export function App() {
           </button>
         )}
 
-        {/* Interaction button - shown when near unoccupied POI in deck scene */}
-        {currentScene === 'deck' && nearestPOI && !isPOIOccupied && (
+        {/* Interaction button - shown when near unoccupied POI in deck or land scene */}
+        {showInteractButton && (
           <button onClick={handleInteract} style={interactButtonStyle}>
-            {POI_ACTION_TEXT[nearestPOI.kind]}
+            {getActionText()}
           </button>
         )}
 

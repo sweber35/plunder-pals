@@ -3,6 +3,7 @@ import { SceneManager } from './SceneManager';
 import { GameContext, createEmptyGameContext } from './GameContext';
 import { DeckScene } from '../scenes/DeckScene';
 import { HelmScene } from '../scenes/HelmScene';
+import { LandScene } from '../scenes/LandScene';
 import { NetworkClient } from '../net/NetworkClient';
 
 /**
@@ -37,9 +38,11 @@ export async function createGame(container: HTMLElement): Promise<GameContext> {
   // Register scenes
   const deckScene = new DeckScene();
   const helmScene = new HelmScene();
+  const landScene = new LandScene();
   
   sceneManager.register(deckScene);
   sceneManager.register(helmScene);
+  sceneManager.register(landScene);
 
   // Initialize network connection
   await initializeNetwork(ctx);

@@ -1,0 +1,791 @@
+import { Container, Text, Graphics } from 'pixi.js';
+import type { IScene } from '../game/SceneManager.js';
+import type { GameContext } from '../game/GameContext.js';
+import { FloatingJoystick, type ActivationZone } from '../input/FloatingJoystick.js';
+import { POIProximityDetector, type RuntimePOI } from '../input/POIProximityDetector.js';
+import { POIRenderer } from '../world/POIRenderer.js';
+import { POIHighlightRenderer } from '../world/POIHighlightRenderer.js';
+import { InterpolationBuffer } from '../net/InterpolationBuffer.js';
+import { OceanRenderer } from '../world/OceanRenderer.js';
+import { WorldTerrainRenderer } from '../world/WorldTerrainRenderer.js';
+import { computeBoardingPOI, type ShipPose } from '../world/BoardingPOI.js';
+import type { Vec2, POI } from '@plunder-pals/shared';
+import {
+  PLAYER_SPEED,
+  PLAYER_RADIUS,
+  SNAP_THRESHOLD,
+  INTERP_DELAY_MS,
+  worldTerrain,
+} from '@plunder-pals/shared';
+
+// Lerp factor for smooth reconciliation (per second)
+const RECONCILE_LERP_SPEED = 10;
+
+// Camera pan smoothing rate (higher = faster response)
+const PAN_LERP_RATE = 12;
+
+// Land zoom level (1.0 = normal)
+const LAND_ZOOM = 1.0;
+
+/**
+ * Ship state snapshot for interpolation
+ */
+interface ShipSnapshot {
+  x: number;
+  y: number;
+  heading: number;
+  timestamp: number;
+}
+
+/**
+ * LandScene - The scene where players walk around on islands/landmasses.
+ * Uses world coordinates directly (north-up orientation, no rotation).
+ */
+export class LandScene implements IScene {
+  readonly name = 'land';
+  readonly container = new Container();
+
+  // Rendering layers
+  private worldLayer: Container | null = null;
+  private playerLayer: Container | null = null;
+  private oceanRenderer: OceanRenderer | null = null;
+  private terrainRenderer: WorldTerrainRenderer | null = null;
+
+  // UI
+  private label: Text | null = null;
+
+  // Camera pan offset (smoothed)
+  private panPx: Vec2 = { x: 0, y: 0 };
+
+  // Ship interpolation (for boarding POI computation)
+  private shipSnapshots: ShipSnapshot[] = [];
+  private readonly maxSnapshots = 10;
+  private renderedShip: ShipPose = { x: 0, y: 0, heading: 0 };
+  private unsubscribeShipState: (() => void) | null = null;
+
+  // Player movement
+  private localPlayerSprite: Graphics | null = null;
+  private localPlayerPosition: Vec2 = { x: 0, y: 0 };
+  private joystick: FloatingJoystick | null = null;
+
+  // Joystick visual feedback
+  private joystickGraphics: Graphics | null = null;
+
+  // Remote players
+  private remotePlayerSprites: Map<string, Graphics> = new Map();
+
+  // Server reconciliation
+  private serverPositionTarget: Vec2 | null = null;
+
+  // POI interaction system
+  private poiProximity: POIProximityDetector | null = null;
+  private poiRenderer: POIRenderer | null = null;
+  private poiHighlight: POIHighlightRenderer | null = null;
+  private currentNearestPOI: POI | RuntimePOI | null = null;
+  private occupiedPOIs: Set<string> = new Set();
+  private unsubscribePOIStatus: (() => void) | null = null;
+  private unsubscribePOIGranted: (() => void) | null = null;
+
+  // Callback for POI state changes (for App UI)
+  private onPOIStateChange: ((poi: POI | RuntimePOI | null, occupied: boolean, actionText?: string) => void) | null = null;
+
+  // Unsubscribe function for players state listener
+  private unsubscribePlayersState: (() => void) | null = null;
+
+  // Track joystick state for sending zero input on release
+  private wasJoystickActive: boolean = false;
+
+  enter(ctx: GameContext, _params?: unknown): void {
+    // Create world layer (ocean + terrain)
+    this.worldLayer = new Container();
+    this.container.addChild(this.worldLayer);
+
+    // Create ocean renderer
+    const oceanSize = Math.max(worldTerrain.width, worldTerrain.height) * 32 + 1000;
+    this.oceanRenderer = new OceanRenderer({ size: oceanSize });
+    this.worldLayer.addChild(this.oceanRenderer.container);
+
+    // Create terrain renderer
+    this.terrainRenderer = new WorldTerrainRenderer(worldTerrain);
+    this.worldLayer.addChild(this.terrainRenderer.container);
+
+    // Create player layer (on top of world)
+    this.playerLayer = new Container();
+    this.worldLayer.addChild(this.playerLayer);
+
+    // Initialize POI proximity detector (no static POIs on land, only runtime)
+    this.poiProximity = new POIProximityDetector([]);
+
+    // Initialize POI renderer (for boarding POI)
+    this.poiRenderer = new POIRenderer([]);
+    this.worldLayer.addChild(this.poiRenderer.getContainer());
+
+    // Initialize POI highlight renderer
+    this.poiHighlight = new POIHighlightRenderer();
+    this.worldLayer.addChild(this.poiHighlight.getGraphics());
+
+    // Create local player sprite
+    this.localPlayerSprite = new Graphics();
+    this.drawPlayerSprite();
+    this.playerLayer.addChild(this.localPlayerSprite);
+
+    // Initialize player position (will be set from server state)
+    this.localPlayerPosition = { x: 0, y: 0 };
+
+    // Create joystick with activation zone in bottom-left region
+    this.setupJoystick(ctx);
+
+    // Create joystick visual graphics
+    this.joystickGraphics = new Graphics();
+    this.container.addChild(this.joystickGraphics);
+
+    // Add a label to identify the scene
+    this.label = new Text({
+      text: 'LAND SCENE',
+      style: {
+        fontFamily: 'Arial',
+        fontSize: 16,
+        fill: 0xFFFFFF,
+        fontWeight: 'bold',
+        dropShadow: {
+          color: 0x000000,
+          blur: 2,
+          distance: 1,
+        },
+      },
+    });
+    this.label.x = 8;
+    this.label.y = 8;
+    this.container.addChild(this.label);
+
+    // Set up network state listeners
+    this.setupNetworkListeners(ctx);
+
+    // Initial camera update
+    this.updateCamera(ctx, 1.0);
+  }
+
+  /**
+   * Sets up listeners for network state changes
+   */
+  private setupNetworkListeners(ctx: GameContext): void {
+    if (!ctx.netClient) {
+      this.renderedShip = { x: 0, y: 0, heading: 0 };
+      this.pushShipSnapshot(0, 0, 0);
+      return;
+    }
+
+    // Subscribe to players state updates
+    this.unsubscribePlayersState = ctx.netClient.onPlayersState((players) => {
+      this.processPlayersFromMessage(ctx, players);
+    });
+
+    // Subscribe to ship state updates (for boarding POI computation)
+    this.renderedShip = { x: 0, y: 0, heading: 0 };
+    this.pushShipSnapshot(0, 0, 0);
+
+    this.unsubscribeShipState = ctx.netClient.onShipState((data) => {
+      const { x, y, heading } = data;
+      if (!isNaN(x) && !isNaN(y) && !isNaN(heading)) {
+        const last = this.shipSnapshots[this.shipSnapshots.length - 1];
+        if (!last || x !== last.x || y !== last.y || heading !== last.heading) {
+          this.pushShipSnapshot(x, y, heading);
+        }
+      }
+    });
+
+    // Set up POI network listeners
+    this.setupPOIListeners(ctx);
+  }
+
+  /**
+   * Pushes a ship state snapshot for interpolation
+   */
+  private pushShipSnapshot(x: number, y: number, heading: number): void {
+    this.shipSnapshots.push({ x, y, heading, timestamp: Date.now() });
+    while (this.shipSnapshots.length > this.maxSnapshots) {
+      this.shipSnapshots.shift();
+    }
+  }
+
+  /**
+   * Updates ship interpolation from snapshots
+   */
+  private updateShipInterpolation(): void {
+    if (this.shipSnapshots.length === 0) {
+      this.renderedShip = { x: 0, y: 0, heading: 0 };
+      return;
+    }
+
+    if (this.shipSnapshots.length < 2) {
+      const s = this.shipSnapshots[0];
+      this.renderedShip = { x: s.x, y: s.y, heading: s.heading };
+      return;
+    }
+
+    const renderTime = Date.now() - INTERP_DELAY_MS;
+    let older: ShipSnapshot | null = null;
+    let newer: ShipSnapshot | null = null;
+
+    for (let i = 0; i < this.shipSnapshots.length - 1; i++) {
+      if (this.shipSnapshots[i].timestamp <= renderTime &&
+          this.shipSnapshots[i + 1].timestamp >= renderTime) {
+        older = this.shipSnapshots[i];
+        newer = this.shipSnapshots[i + 1];
+        break;
+      }
+    }
+
+    if (older && newer) {
+      const duration = newer.timestamp - older.timestamp;
+      const elapsed = renderTime - older.timestamp;
+      const t = duration > 0 ? Math.min(1, elapsed / duration) : 1;
+
+      this.renderedShip.x = older.x + (newer.x - older.x) * t;
+      this.renderedShip.y = older.y + (newer.y - older.y) * t;
+
+      let headingDiff = newer.heading - older.heading;
+      if (headingDiff > Math.PI) headingDiff -= Math.PI * 2;
+      if (headingDiff < -Math.PI) headingDiff += Math.PI * 2;
+      this.renderedShip.heading = older.heading + headingDiff * t;
+    } else {
+      const latest = this.shipSnapshots[this.shipSnapshots.length - 1];
+      this.renderedShip = { x: latest.x, y: latest.y, heading: latest.heading };
+    }
+  }
+
+  /**
+   * Process players from custom message
+   */
+  private processPlayersFromMessage(
+    ctx: GameContext,
+    players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string }>
+  ): void {
+    const currentPlayerIds = new Set<string>();
+
+    for (const player of players) {
+      currentPlayerIds.add(player.id);
+
+      if (player.id === ctx.localPlayerId) {
+        // Update local player position from server (reconciliation)
+        // Only update if player is on land
+        if (player.surface === 'land') {
+          this.handleServerPositionUpdate({ x: player.worldX, y: player.worldY });
+        }
+      } else {
+        // Handle remote player - only render if they're on land
+        if (player.surface === 'land') {
+          if (!this.remotePlayerSprites.has(player.id)) {
+            this.createRemotePlayerSprite(player.id);
+            const buffer = new InterpolationBuffer();
+            buffer.push(player.worldX, player.worldY, Date.now());
+            ctx.interpolationBuffers.set(player.id, buffer);
+          } else {
+            const buf = ctx.interpolationBuffers.get(player.id);
+            if (buf) {
+              buf.push(player.worldX, player.worldY, Date.now());
+            }
+          }
+
+          const sprite = this.remotePlayerSprites.get(player.id);
+          if (sprite) {
+            sprite.rotation = player.heading;
+          }
+        } else {
+          // Player is not on land, remove their sprite if it exists
+          if (this.remotePlayerSprites.has(player.id)) {
+            this.removeRemotePlayerSprite(player.id);
+            ctx.interpolationBuffers.delete(player.id);
+          }
+        }
+      }
+    }
+
+    // Remove sprites for players no longer in state
+    this.remotePlayerSprites.forEach((_, sessionId) => {
+      if (!currentPlayerIds.has(sessionId)) {
+        this.removeRemotePlayerSprite(sessionId);
+        ctx.interpolationBuffers.delete(sessionId);
+      }
+    });
+  }
+
+  /**
+   * Sets up listeners for POI status changes
+   */
+  private setupPOIListeners(ctx: GameContext): void {
+    if (!ctx.netClient) return;
+
+    this.unsubscribePOIStatus = ctx.netClient.onPOIStatus((status) => {
+      if (status.occupied) {
+        this.occupiedPOIs.add(status.poiId);
+      } else {
+        this.occupiedPOIs.delete(status.poiId);
+      }
+      this.poiProximity?.setOccupiedPOIs(this.occupiedPOIs);
+
+      if (this.currentNearestPOI?.id === status.poiId) {
+        this.poiHighlight?.setHighlightedPOI(this.currentNearestPOI, status.occupied);
+        this.notifyPOIStateChange();
+      }
+    });
+
+    // Listen for POI granted (boarding transitions)
+    this.unsubscribePOIGranted = ctx.netClient.onPOIGranted((poiId) => {
+      // Boarding POI granted - scene switch will happen via state change
+      console.log(`⚓ POI granted: ${poiId}`);
+    });
+  }
+
+  exit(ctx: GameContext): void {
+    // Clean up listeners
+    this.unsubscribePlayersState?.();
+    this.unsubscribePlayersState = null;
+
+    this.unsubscribeShipState?.();
+    this.unsubscribeShipState = null;
+
+    this.unsubscribePOIStatus?.();
+    this.unsubscribePOIGranted?.();
+    this.unsubscribePOIStatus = null;
+    this.unsubscribePOIGranted = null;
+
+    // Clean up POI systems
+    this.poiHighlight?.destroy();
+    this.poiHighlight = null;
+    this.poiRenderer?.destroy();
+    this.poiRenderer = null;
+    this.poiProximity = null;
+    this.currentNearestPOI = null;
+    this.occupiedPOIs.clear();
+
+    // Clean up joystick
+    if (this.joystick) {
+      this.joystick.destroy();
+      this.joystick = null;
+    }
+
+    if (this.joystickGraphics) {
+      this.joystickGraphics.destroy();
+      this.joystickGraphics = null;
+    }
+
+    // Clean up player sprite
+    if (this.localPlayerSprite) {
+      this.localPlayerSprite.destroy();
+      this.localPlayerSprite = null;
+    }
+
+    // Clean up remote player sprites
+    this.remotePlayerSprites.forEach((sprite) => sprite.destroy());
+    this.remotePlayerSprites.clear();
+
+    // Clean up renderers
+    if (this.oceanRenderer) {
+      this.oceanRenderer.destroy();
+      this.oceanRenderer = null;
+    }
+
+    if (this.terrainRenderer) {
+      this.terrainRenderer.destroy();
+      this.terrainRenderer = null;
+    }
+
+    // Clean up layers
+    if (this.playerLayer) {
+      this.playerLayer.destroy();
+      this.playerLayer = null;
+    }
+
+    if (this.worldLayer) {
+      this.worldLayer.destroy();
+      this.worldLayer = null;
+    }
+
+    // Clear interpolation buffers
+    ctx.interpolationBuffers.clear();
+
+    // Clear ship snapshots
+    this.shipSnapshots = [];
+
+    // Clean up all children
+    this.container.removeChildren();
+    this.label = null;
+  }
+
+  update(ctx: GameContext, dt: number): void {
+    // Update local player movement
+    this.updateLocalPlayer(ctx, dt);
+
+    // Apply server reconciliation
+    this.reconcileWithServer(dt);
+
+    // Update remote players
+    this.updateRemotePlayers(ctx);
+
+    // Update ship interpolation (for boarding POI)
+    this.updateShipInterpolation();
+
+    // Update boarding POI
+    this.updateBoardingPOI();
+
+    // Update POI proximity detection
+    this.updatePOIProximity();
+
+    // Update POI highlight animation
+    this.poiHighlight?.update(dt);
+
+    // Update camera to follow player
+    this.updateCamera(ctx, dt);
+
+    // Update joystick activation zone
+    this.updateJoystickZone(ctx);
+
+    // Update joystick visual feedback
+    this.updateJoystickVisuals();
+
+    // Update network client
+    if (ctx.netClient) {
+      ctx.netClient.update(dt * 1000);
+    }
+  }
+
+  /**
+   * Updates the boarding POI based on ship position
+   */
+  private updateBoardingPOI(): void {
+    const boardingState = computeBoardingPOI(
+      'land',
+      this.renderedShip,
+      this.localPlayerPosition,
+      worldTerrain
+    );
+
+    if (boardingState.visible && boardingState.poi) {
+      this.poiProximity?.setRuntimePOIs([boardingState.poi]);
+      this.poiRenderer?.setRuntimePOIs([boardingState.poi]);
+    } else {
+      this.poiProximity?.setRuntimePOIs([]);
+      this.poiRenderer?.setRuntimePOIs([]);
+    }
+  }
+
+  /**
+   * Updates POI proximity detection and highlight
+   */
+  private updatePOIProximity(): void {
+    if (!this.poiProximity) return;
+
+    const state = this.poiProximity.detect(this.localPlayerPosition);
+
+    if (state.nearestPOI?.id !== this.currentNearestPOI?.id) {
+      this.currentNearestPOI = state.nearestPOI;
+      const isOccupied = state.nearestPOI ? this.occupiedPOIs.has(state.nearestPOI.id) : false;
+      this.poiHighlight?.setHighlightedPOI(state.nearestPOI, isOccupied);
+      this.notifyPOIStateChange();
+    }
+  }
+
+  /**
+   * Notifies listeners of POI state changes
+   */
+  private notifyPOIStateChange(): void {
+    if (this.onPOIStateChange) {
+      const isOccupied = this.currentNearestPOI ? this.occupiedPOIs.has(this.currentNearestPOI.id) : false;
+      const actionText = this.currentNearestPOI && this.poiProximity?.isRuntimePOI(this.currentNearestPOI)
+        ? (this.currentNearestPOI as RuntimePOI).actionText
+        : undefined;
+      this.onPOIStateChange(this.currentNearestPOI, isOccupied, actionText);
+    }
+  }
+
+  /**
+   * Updates local player position based on joystick input
+   */
+  private updateLocalPlayer(ctx: GameContext, dt: number): void {
+    if (!this.joystick || !this.localPlayerSprite) return;
+
+    const state = this.joystick.getState();
+    const isJoystickActive = state.active;
+    const isMoving = state.active && (state.vec.x !== 0 || state.vec.y !== 0);
+
+    // Send input to server
+    if (ctx.netClient) {
+      if (isMoving) {
+        ctx.netClient.sendMove(state.vec);
+      } else if (this.wasJoystickActive && !isJoystickActive) {
+        ctx.netClient.sendMove({ x: 0, y: 0 });
+      }
+    }
+
+    this.wasJoystickActive = isJoystickActive;
+
+    if (isMoving) {
+      // Calculate movement delta (client-side prediction)
+      const moveX = state.vec.x * PLAYER_SPEED * dt;
+      const moveY = state.vec.y * PLAYER_SPEED * dt;
+
+      // Apply movement (no client-side collision - server is authoritative)
+      this.localPlayerPosition.x += moveX;
+      this.localPlayerPosition.y += moveY;
+
+      // Update sprite position
+      this.localPlayerSprite.x = this.localPlayerPosition.x;
+      this.localPlayerSprite.y = this.localPlayerPosition.y;
+
+      // Update sprite rotation
+      this.localPlayerSprite.rotation = Math.atan2(state.vec.y, state.vec.x) + Math.PI / 2;
+    }
+  }
+
+  /**
+   * Handles server position update for reconciliation
+   */
+  private handleServerPositionUpdate(serverPos: Vec2): void {
+    const dx = serverPos.x - this.localPlayerPosition.x;
+    const dy = serverPos.y - this.localPlayerPosition.y;
+    const errorDistance = Math.sqrt(dx * dx + dy * dy);
+
+    if (errorDistance > SNAP_THRESHOLD) {
+      this.localPlayerPosition = { ...serverPos };
+      if (this.localPlayerSprite) {
+        this.localPlayerSprite.x = serverPos.x;
+        this.localPlayerSprite.y = serverPos.y;
+      }
+      this.serverPositionTarget = null;
+    } else if (errorDistance > 1) {
+      this.serverPositionTarget = { ...serverPos };
+    }
+  }
+
+  /**
+   * Applies smooth reconciliation toward server position
+   */
+  private reconcileWithServer(dt: number): void {
+    if (!this.serverPositionTarget || !this.localPlayerSprite) return;
+
+    const lerpFactor = Math.min(1, RECONCILE_LERP_SPEED * dt);
+
+    this.localPlayerPosition.x += (this.serverPositionTarget.x - this.localPlayerPosition.x) * lerpFactor;
+    this.localPlayerPosition.y += (this.serverPositionTarget.y - this.localPlayerPosition.y) * lerpFactor;
+
+    this.localPlayerSprite.x = this.localPlayerPosition.x;
+    this.localPlayerSprite.y = this.localPlayerPosition.y;
+
+    const dx = this.serverPositionTarget.x - this.localPlayerPosition.x;
+    const dy = this.serverPositionTarget.y - this.localPlayerPosition.y;
+    if (dx * dx + dy * dy < 1) {
+      this.serverPositionTarget = null;
+    }
+  }
+
+  /**
+   * Updates remote player positions from interpolation buffers
+   */
+  private updateRemotePlayers(ctx: GameContext): void {
+    const renderTime = InterpolationBuffer.getRenderTime(Date.now());
+
+    ctx.interpolationBuffers.forEach((buffer, playerId) => {
+      const sprite = this.remotePlayerSprites.get(playerId);
+      if (!sprite) return;
+
+      const pos = buffer.getInterpolatedPosition(renderTime);
+      if (pos) {
+        sprite.x = pos.x;
+        sprite.y = pos.y;
+      }
+    });
+  }
+
+  /**
+   * Creates a sprite for a remote player
+   */
+  private createRemotePlayerSprite(playerId: string): void {
+    if (this.remotePlayerSprites.has(playerId) || !this.playerLayer) return;
+
+    const sprite = new Graphics();
+
+    sprite.circle(0, 0, PLAYER_RADIUS);
+    sprite.fill({ color: 0xFF6600 });
+    sprite.stroke({ color: 0xCC4400, width: 2 });
+
+    sprite.poly([
+      { x: 0, y: -PLAYER_RADIUS - 4 },
+      { x: -4, y: -PLAYER_RADIUS + 2 },
+      { x: 4, y: -PLAYER_RADIUS + 2 },
+    ]);
+    sprite.fill({ color: 0xFF6600 });
+
+    this.playerLayer.addChild(sprite);
+    this.remotePlayerSprites.set(playerId, sprite);
+  }
+
+  /**
+   * Removes a remote player sprite
+   */
+  private removeRemotePlayerSprite(playerId: string): void {
+    const sprite = this.remotePlayerSprites.get(playerId);
+    if (sprite) {
+      sprite.destroy();
+      this.remotePlayerSprites.delete(playerId);
+    }
+  }
+
+  /**
+   * Updates camera to follow the local player.
+   * North-up orientation (no rotation).
+   */
+  private updateCamera(ctx: GameContext, dt: number): void {
+    if (!this.worldLayer) return;
+
+    const screenCenterX = ctx.app.screen.width / 2;
+    const screenCenterY = ctx.app.screen.height / 2;
+
+    // Compute desired pan offset to center camera on player
+    const desiredPanX = screenCenterX - this.localPlayerPosition.x * LAND_ZOOM;
+    const desiredPanY = screenCenterY - this.localPlayerPosition.y * LAND_ZOOM;
+
+    // Smooth pan using exponential interpolation
+    const alpha = 1 - Math.exp(-dt * PAN_LERP_RATE);
+    this.panPx.x += (desiredPanX - this.panPx.x) * alpha;
+    this.panPx.y += (desiredPanY - this.panPx.y) * alpha;
+
+    // Apply transform to world layer (no rotation - north-up)
+    this.worldLayer.position.x = this.panPx.x;
+    this.worldLayer.position.y = this.panPx.y;
+    this.worldLayer.scale.set(LAND_ZOOM);
+  }
+
+  /**
+   * Updates joystick visual feedback
+   */
+  private updateJoystickVisuals(): void {
+    if (!this.joystickGraphics || !this.joystick) return;
+
+    this.joystickGraphics.clear();
+
+    if (!this.joystick.isActive()) return;
+
+    const center = this.joystick.getCenter();
+    const current = this.joystick.getCurrentPosition();
+    const maxRadius = this.joystick.getMaxRadius();
+
+    this.joystickGraphics.circle(center.x, center.y, maxRadius);
+    this.joystickGraphics.fill({ color: 0x000000, alpha: 0.3 });
+    this.joystickGraphics.stroke({ color: 0xFFFFFF, width: 2, alpha: 0.5 });
+
+    const dx = current.x - center.x;
+    const dy = current.y - center.y;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+
+    let knobX = current.x;
+    let knobY = current.y;
+
+    if (dist > maxRadius) {
+      knobX = center.x + (dx / dist) * maxRadius;
+      knobY = center.y + (dy / dist) * maxRadius;
+    }
+
+    const knobRadius = maxRadius * 0.4;
+    this.joystickGraphics.circle(knobX, knobY, knobRadius);
+    this.joystickGraphics.fill({ color: 0xFFFFFF, alpha: 0.7 });
+  }
+
+  /**
+   * Sets up the floating joystick with activation zone
+   */
+  private setupJoystick(ctx: GameContext): void {
+    const zone: ActivationZone = {
+      x: 0,
+      y: ctx.app.screen.height / 2,
+      width: ctx.app.screen.width / 2,
+      height: ctx.app.screen.height / 2,
+    };
+
+    this.joystick = new FloatingJoystick(
+      ctx.app.canvas as HTMLCanvasElement,
+      zone,
+      50,
+      0.1
+    );
+  }
+
+  /**
+   * Updates the joystick activation zone to match current screen size
+   */
+  private updateJoystickZone(ctx: GameContext): void {
+    if (!this.joystick) return;
+
+    const zone: ActivationZone = {
+      x: 0,
+      y: ctx.app.screen.height / 2,
+      width: ctx.app.screen.width / 2,
+      height: ctx.app.screen.height / 2,
+    };
+
+    this.joystick.setActivationZone(zone);
+  }
+
+  /**
+   * Draws the local player sprite as a colored circle
+   */
+  private drawPlayerSprite(): void {
+    if (!this.localPlayerSprite) return;
+
+    this.localPlayerSprite.clear();
+
+    // Draw player circle (cyan for land player to distinguish from deck)
+    this.localPlayerSprite.circle(0, 0, PLAYER_RADIUS);
+    this.localPlayerSprite.fill({ color: 0x00FFFF });
+    this.localPlayerSprite.stroke({ color: 0x008888, width: 2 });
+
+    // Draw direction indicator
+    this.localPlayerSprite.poly([
+      { x: 0, y: -PLAYER_RADIUS - 4 },
+      { x: -4, y: -PLAYER_RADIUS + 2 },
+      { x: 4, y: -PLAYER_RADIUS + 2 },
+    ]);
+    this.localPlayerSprite.fill({ color: 0x00FFFF });
+  }
+
+  /**
+   * Returns the current nearest POI
+   */
+  getNearestPOI(): POI | RuntimePOI | null {
+    return this.currentNearestPOI;
+  }
+
+  /**
+   * Returns whether the nearest POI is occupied
+   */
+  isNearestPOIOccupied(): boolean {
+    if (!this.currentNearestPOI) return false;
+    return this.occupiedPOIs.has(this.currentNearestPOI.id);
+  }
+
+  /**
+   * Requests interaction with the nearest POI
+   */
+  interactWithNearestPOI(ctx: GameContext): void {
+    if (!this.currentNearestPOI || !ctx.netClient) return;
+    // Boarding POI is non-exclusive, so no occupied check needed
+    ctx.netClient.sendPOIInteract(this.currentNearestPOI.id);
+  }
+
+  /**
+   * Sets a callback for POI state changes
+   */
+  setOnPOIStateChange(callback: ((poi: POI | RuntimePOI | null, occupied: boolean, actionText?: string) => void) | null): void {
+    this.onPOIStateChange = callback;
+    if (callback) {
+      this.notifyPOIStateChange();
+    }
+  }
+
+  /**
+   * Returns the local player position
+   */
+  getLocalPlayerPosition(): Vec2 {
+    return { ...this.localPlayerPosition };
+  }
+}

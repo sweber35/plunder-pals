@@ -6,13 +6,14 @@ import { POIRenderer } from '../world/POIRenderer';
 import { POIHighlightRenderer } from '../world/POIHighlightRenderer';
 import { CollisionSystem } from '../world/CollisionSystem';
 import { FloatingJoystick, type ActivationZone } from '../input/FloatingJoystick';
-import { POIProximityDetector } from '../input/POIProximityDetector';
+import { POIProximityDetector, type RuntimePOI } from '../input/POIProximityDetector';
 import { InterpolationBuffer } from '../net/InterpolationBuffer';
 import type { WorldData, Vec2, POI } from '@plunder-pals/shared';
 import { PLAYER_SPEED, PLAYER_RADIUS, TILE_SIZE, SNAP_THRESHOLD, INTERP_DELAY_MS, worldTerrain } from '@plunder-pals/shared';
 import { OceanRenderer } from '../world/OceanRenderer';
 import { WorldTerrainRenderer } from '../world/WorldTerrainRenderer';
 import { applyWorldCamera, type ShipPose } from '../world/ShipCamera';
+import { computeBoardingPOI } from '../world/BoardingPOI';
 
 // Import the hardcoded ship deck data
 import shipDeckData from '../assets/shipDeck.json';
@@ -91,13 +92,13 @@ export class DeckScene implements IScene {
   // POI interaction system
   private poiProximity: POIProximityDetector | null = null;
   private poiHighlight: POIHighlightRenderer | null = null;
-  private currentNearestPOI: POI | null = null;
+  private currentNearestPOI: POI | RuntimePOI | null = null;
   private occupiedPOIs: Set<string> = new Set();
   private unsubscribePOIStatus: (() => void) | null = null;
   private unsubscribePOIGranted: (() => void) | null = null;
 
   // Callback for POI state changes (for App UI)
-  private onPOIStateChange: ((poi: POI | null, occupied: boolean) => void) | null = null;
+  private onPOIStateChange: ((poi: POI | RuntimePOI | null, occupied: boolean, actionText?: string) => void) | null = null;
 
   // Store position when leaving scene (for restoration when returning)
   private static savedPlayerPosition: Vec2 | null = null;
@@ -329,7 +330,7 @@ export class DeckScene implements IScene {
   /**
    * Process players from custom message
    */
-  private processPlayersFromMessage(ctx: GameContext, players: Array<{ id: string; x: number; y: number; heading: number; mode: string }>): void {
+  private processPlayersFromMessage(ctx: GameContext, players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string }>): void {
     const currentPlayerIds = new Set<string>();
     
     for (const player of players) {
@@ -337,32 +338,41 @@ export class DeckScene implements IScene {
       
       if (player.id === ctx.localPlayerId) {
         // Update local player position from server (reconciliation)
-        if (this.localPlayerSprite) {
-          this.handleServerPositionUpdate({ x: player.x, y: player.y });
+        // Only update if player is on ship
+        if (this.localPlayerSprite && player.surface === 'ship') {
+          this.handleServerPositionUpdate({ x: player.deckX, y: player.deckY });
         }
       } else {
-        // Handle remote player
-        if (!this.remotePlayerSprites.has(player.id)) {
-          // Create sprite for new remote player
-          console.log(`📍 processPlayersFromMessage: Creating sprite for remote player ${player.id} at (${player.x}, ${player.y})`);
-          this.createRemotePlayerSprite(player.id);
-          
-          // Create interpolation buffer
-          const buffer = new InterpolationBuffer();
-          buffer.push(player.x, player.y, Date.now());
-          ctx.interpolationBuffers.set(player.id, buffer);
-        } else {
-          // Update existing remote player's interpolation buffer
-          const buf = ctx.interpolationBuffers.get(player.id);
-          if (buf) {
-            buf.push(player.x, player.y, Date.now());
+        // Handle remote player - only render if they're on ship
+        if (player.surface === 'ship') {
+          if (!this.remotePlayerSprites.has(player.id)) {
+            // Create sprite for new remote player
+            console.log(`📍 processPlayersFromMessage: Creating sprite for remote player ${player.id} at (${player.deckX}, ${player.deckY})`);
+            this.createRemotePlayerSprite(player.id);
+            
+            // Create interpolation buffer
+            const buffer = new InterpolationBuffer();
+            buffer.push(player.deckX, player.deckY, Date.now());
+            ctx.interpolationBuffers.set(player.id, buffer);
+          } else {
+            // Update existing remote player's interpolation buffer
+            const buf = ctx.interpolationBuffers.get(player.id);
+            if (buf) {
+              buf.push(player.deckX, player.deckY, Date.now());
+            }
           }
-        }
-        
-        // Update remote player rotation directly (no interpolation needed for heading)
-        const sprite = this.remotePlayerSprites.get(player.id);
-        if (sprite) {
-          sprite.rotation = player.heading;
+          
+          // Update remote player rotation directly (no interpolation needed for heading)
+          const sprite = this.remotePlayerSprites.get(player.id);
+          if (sprite) {
+            sprite.rotation = player.heading;
+          }
+        } else {
+          // Player is not on ship, remove their sprite if it exists
+          if (this.remotePlayerSprites.has(player.id)) {
+            this.removeRemotePlayerSprite(player.id);
+            ctx.interpolationBuffers.delete(player.id);
+          }
         }
       }
     }
@@ -532,6 +542,9 @@ export class DeckScene implements IScene {
     // Update ship interpolation for world layer
     this.updateShipInterpolation();
 
+    // Update boarding POI
+    this.updateBoardingPOI();
+
     // Update POI proximity detection
     this.updatePOIProximity(ctx);
 
@@ -553,6 +566,26 @@ export class DeckScene implements IScene {
     // Update network client (for rate-limited sending)
     if (ctx.netClient) {
       ctx.netClient.update(dt * 1000); // Convert to ms
+    }
+  }
+
+  /**
+   * Updates the boarding POI based on ship position
+   */
+  private updateBoardingPOI(): void {
+    const boardingState = computeBoardingPOI(
+      'ship',
+      this.renderedShip,
+      this.localPlayerPosition,
+      worldTerrain
+    );
+
+    if (boardingState.visible && boardingState.poi) {
+      this.poiProximity?.setRuntimePOIs([boardingState.poi]);
+      this.poiRenderer?.setRuntimePOIs([boardingState.poi]);
+    } else {
+      this.poiProximity?.setRuntimePOIs([]);
+      this.poiRenderer?.setRuntimePOIs([]);
     }
   }
 
@@ -580,8 +613,11 @@ export class DeckScene implements IScene {
   private notifyPOIStateChange(): void {
     if (this.onPOIStateChange) {
       const isOccupied = this.currentNearestPOI ? this.occupiedPOIs.has(this.currentNearestPOI.id) : false;
+      const actionText = this.currentNearestPOI && this.poiProximity?.isRuntimePOI(this.currentNearestPOI)
+        ? (this.currentNearestPOI as RuntimePOI).actionText
+        : undefined;
       console.log(`🎯 Notifying POI state: ${this.currentNearestPOI?.id ?? 'none'}, occupied: ${isOccupied}`);
-      this.onPOIStateChange(this.currentNearestPOI, isOccupied);
+      this.onPOIStateChange(this.currentNearestPOI, isOccupied, actionText);
     }
   }
 
@@ -1051,15 +1087,14 @@ export class DeckScene implements IScene {
    */
   interactWithNearestPOI(ctx: GameContext): void {
     if (!this.currentNearestPOI || !ctx.netClient) return;
-    if (this.occupiedPOIs.has(this.currentNearestPOI.id)) return;
-
+    // Boarding POI is non-exclusive, so allow interaction
     ctx.netClient.sendPOIInteract(this.currentNearestPOI.id);
   }
 
   /**
    * Sets a callback for POI state changes (for App UI updates)
    */
-  setOnPOIStateChange(callback: ((poi: POI | null, occupied: boolean) => void) | null): void {
+  setOnPOIStateChange(callback: ((poi: POI | RuntimePOI | null, occupied: boolean, actionText?: string) => void) | null): void {
     this.onPOIStateChange = callback;
     // Immediately notify with current state when callback is set
     if (callback) {

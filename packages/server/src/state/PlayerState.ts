@@ -8,15 +8,30 @@ export class PlayerState extends Schema {
   /** Player's unique session ID */
   @type('string') id: string = '';
 
-  /** Player's X position in world coordinates */
-  @type('number') x: number = 0;
+  /** Player's current surface: 'ship' for on deck, 'land' for on island */
+  @type('string') surface: 'ship' | 'land' = 'ship';
 
-  /** Player's Y position in world coordinates */
-  @type('number') y: number = 0;
+  /** Player's current mode: 'walk' for walking, 'helm' for piloting */
+  @type('string') mode: 'walk' | 'helm' = 'walk';
+
+  /** Player's X position in deck-local coordinates (valid when surface='ship') */
+  @type('number') deckX: number = 0;
+
+  /** Player's Y position in deck-local coordinates (valid when surface='ship') */
+  @type('number') deckY: number = 0;
+
+  /** Player's X position in world coordinates (always valid) */
+  @type('number') worldX: number = 0;
+
+  /** Player's Y position in world coordinates (always valid) */
+  @type('number') worldY: number = 0;
+
+  /** Player's last known deck X position (for boarding back to ship) */
+  @type('number') lastDeckX: number = 0;
+
+  /** Player's last known deck Y position (for boarding back to ship) */
+  @type('number') lastDeckY: number = 0;
 
   /** Player's heading/rotation in radians (0 = facing up/north) */
   @type('number') heading: number = 0;
-
-  /** Player's current mode: 'deck' for walking, 'helm' for piloting */
-  @type('string') mode: 'deck' | 'helm' = 'deck';
 }

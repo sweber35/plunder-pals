@@ -67,7 +67,7 @@ export class NetworkClient {
   private poiDeniedListeners: Array<(poiId: string, reason: string) => void> = [];
 
   // Players state listeners (custom message workaround for schema sync)
-  private playersStateListeners: Array<(players: Array<{ id: string; x: number; y: number; heading: number; mode: string }>) => void> = [];
+  private playersStateListeners: Array<(players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string }>) => void> = [];
 
   /**
    * Connects to the Colyseus server.
@@ -139,7 +139,7 @@ export class NetworkClient {
     });
 
     // Listen for players state updates (workaround for schema sync issue)
-    this.room.onMessage('players/state', (data: { players: Array<{ id: string; x: number; y: number; heading: number; mode: string }> }) => {
+    this.room.onMessage('players/state', (data: { players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string }> }) => {
       for (const listener of this.playersStateListeners) {
         listener(data.players);
       }
@@ -334,7 +334,7 @@ export class NetworkClient {
   /**
    * Subscribe to players state updates (custom message workaround for schema sync)
    */
-  onPlayersState(listener: (players: Array<{ id: string; x: number; y: number; heading: number; mode: string }>) => void): () => void {
+  onPlayersState(listener: (players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string }>) => void): () => void {
     this.playersStateListeners.push(listener);
     return () => {
       const index = this.playersStateListeners.indexOf(listener);

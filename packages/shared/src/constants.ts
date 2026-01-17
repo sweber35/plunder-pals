@@ -21,3 +21,9 @@ export const TURN_SCALE = 0.8; // radians per second at max differential (base r
 export const DRAG = 0.98; // velocity multiplier per tick
 export const MAX_SPEED = 120;  // Reduced max speed
 export const POWER_DECAY = 0.95; // power multiplier per tick (slower decay)
+
+// Docking and land boarding constants
+export const DOCK_MAX_DISTANCE_PX = 128;      // Max distance for docking
+export const DOCK_INTERACT_RANGE_PX = 48;     // POI interaction range
+export const SHORE_SPAWN_INSET_PX = 16;       // Inland offset for spawn
+export const LAND_PLAYER_SPEED = PLAYER_SPEED; // Same speed on land as on deck

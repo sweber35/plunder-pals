@@ -12,3 +12,20 @@ export type ServerToClient =
   | { type: 'server/poi-granted'; poiId: string }
   | { type: 'server/poi-denied'; poiId: string; reason: string }
   | { type: 'server/poi-status'; poiId: string; occupied: boolean; occupiedBy: string | null };
+
+// Player state data for network messages
+export type PlayerStateData = {
+  id: string;
+  mode: 'walk' | 'helm';
+  surface: 'ship' | 'land';
+  deckX: number;
+  deckY: number;
+  worldX: number;
+  worldY: number;
+  heading: number;
+};
+
+// Players state broadcast message payload
+export type PlayersStateMessage = {
+  players: PlayerStateData[];
+};
