@@ -5,7 +5,7 @@ import {
   TERRAIN_SAND,
   DOCK_MAX_DISTANCE_PX,
   DOCK_INTERACT_RANGE_PX,
-  worldToDeck,
+  getShipHullPoint,
 } from '@plunder-pals/shared';
 import type { RuntimePOI } from '../input/POIProximityDetector.js';
 
@@ -72,7 +72,7 @@ export function computeBoardingPOI(
 
 /**
  * Computes boarding POI for a player on the ship.
- * POI appears on ship edge facing the shoreline (in deck coordinates).
+ * POI appears on ship collision hull edge facing the shoreline (in deck coordinates).
  */
 function computeBoardingPOIForShip(
   shipPose: ShipPose,
@@ -81,35 +81,19 @@ function computeBoardingPOIForShip(
   // Direction from ship to shoreline in world space
   const dirX = docking.shorelineWorldX - shipPose.x;
   const dirY = docking.shorelineWorldY - shipPose.y;
-  const dist = Math.sqrt(dirX * dirX + dirY * dirY);
   
-  if (dist === 0) {
+  // Get hull point in this direction (returns deck coordinates)
+  const hullPoint = getShipHullPoint(shipPose.heading, dirX, dirY);
+  
+  if (!hullPoint) {
     return { visible: false, poi: null };
   }
-
-  // Normalize direction
-  const normX = dirX / dist;
-  const normY = dirY / dist;
-
-  // Position POI on ship edge (offset from center toward shoreline)
-  const edgeOffset = 48; // Distance from ship center to edge
-  const poiWorldX = shipPose.x + normX * edgeOffset;
-  const poiWorldY = shipPose.y + normY * edgeOffset;
-
-  // Convert to deck coordinates
-  const deckPos = worldToDeck(
-    poiWorldX,
-    poiWorldY,
-    shipPose.x,
-    shipPose.y,
-    shipPose.heading
-  );
 
   const poi: RuntimePOI = {
     id: 'boarding',
     kind: 'other',
-    x: deckPos.x,
-    y: deckPos.y,
+    x: hullPoint.x,
+    y: hullPoint.y,
     radius: 16,
     interactionRange: DOCK_INTERACT_RANGE_PX,
     dynamic: true,

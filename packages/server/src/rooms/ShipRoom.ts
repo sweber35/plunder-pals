@@ -7,7 +7,7 @@ import { LandCollisionSystem } from '../sim/landCollision.js';
 import { stepPlayer, type ShipPose } from '../sim/playerSim.js';
 import { stepShip, type RowingPower } from '../sim/shipSim.js';
 import { resolveShipTerrainCollision } from '../sim/shipTerrainCollision.js';
-import { computeDocking, computeShoreSpawnPosition } from '../sim/docking.js';
+import { computeDocking } from '../sim/docking.js';
 import type { Vec2, TilemapData, WorldTerrainData, PlayerStateData } from '@plunder-pals/shared';
 import {
   SERVER_TICK_HZ,
@@ -17,11 +17,12 @@ import {
   worldTerrain,
   DOCK_MAX_DISTANCE_PX,
   DOCK_INTERACT_RANGE_PX,
-  SHORE_SPAWN_INSET_PX,
   deckToWorld,
+  getShipHullPoint,
   vec2Distance,
   SHIP_ORIGIN_X,
   SHIP_ORIGIN_Y,
+  PLAYER_RADIUS,
 } from '@plunder-pals/shared';
 
 // Hardcoded ship deck tilemap (same as client)
@@ -414,34 +415,39 @@ export class ShipRoom extends Room<RoomState> {
     // Toggle surface
     if (player.surface === 'ship') {
       // Disembark: ship -> land
-      const spawnPos = computeShoreSpawnPosition(
+      // Spawn at the shoreline tile (where the boarding POI is displayed)
+      // Resolve spawn position to ensure it's on valid land
+      const resolvedSpawn = this.landCollisionSystem.resolveCircle(
         docking.shorelineWorldX,
         docking.shorelineWorldY,
-        docking.shoreNormalX,
-        docking.shoreNormalY,
-        SHORE_SPAWN_INSET_PX
+        PLAYER_RADIUS
       );
-
-      // Resolve spawn position to ensure it's on valid land
-      const resolvedSpawn = this.landCollisionSystem.resolveCircle(spawnPos.x, spawnPos.y, 12);
 
       player.surface = 'land';
       player.worldX = resolvedSpawn.x;
       player.worldY = resolvedSpawn.y;
-      // Keep lastDeckX/Y for when they board back
+      // Save current deck position for when they board back
+      player.lastDeckX = player.deckX;
+      player.lastDeckY = player.deckY;
     } else {
       // Board: land -> ship
-      player.surface = 'ship';
+      // Compute deck position on ship collision hull facing the shoreline
+      const dirX = docking.shorelineWorldX - shipPose.x;
+      const dirY = docking.shorelineWorldY - shipPose.y;
       
-      // Restore to last deck position or default to ship edge
-      if (player.lastDeckX !== 0 || player.lastDeckY !== 0) {
-        player.deckX = player.lastDeckX;
-        player.deckY = player.lastDeckY;
+      // Get hull point in this direction (returns deck coordinates)
+      const hullPoint = getShipHullPoint(shipPose.heading, dirX, dirY);
+      
+      if (hullPoint) {
+        player.deckX = hullPoint.x;
+        player.deckY = hullPoint.y;
       } else {
-        // Default spawn near ship edge facing land
+        // Fallback to ship center if no hull point found
         player.deckX = SHIP_ORIGIN_X;
-        player.deckY = SHIP_ORIGIN_Y + 48; // Near bottom of deck
+        player.deckY = SHIP_ORIGIN_Y;
       }
+
+      player.surface = 'ship';
 
       // Update last deck position
       player.lastDeckX = player.deckX;

@@ -119,3 +119,102 @@ export function worldToDeck(
     y: SHIP_ORIGIN_Y + offsetX * sin + offsetY * cos,
   };
 }
+
+import { SHIP_COLLISION_CIRCLES, type CollisionCircle } from './constants.js';
+
+/**
+ * Finds the point on the ship's collision hull boundary in a given direction.
+ * Ray-casts from ship center outward and finds the furthest intersection
+ * with the union of collision circles.
+ * 
+ * @param shipHeading - Ship heading in radians
+ * @param directionX - X component of direction (world space, will be normalized)
+ * @param directionY - Y component of direction (world space, will be normalized)
+ * @returns Point on hull boundary in deck-local coordinates, or null if no intersection
+ */
+export function getShipHullPoint(
+  shipHeading: number,
+  directionX: number,
+  directionY: number
+): Vec2 | null {
+  const dirLen = Math.sqrt(directionX * directionX + directionY * directionY);
+  if (dirLen === 0) return null;
+
+  // Normalize direction
+  const dx = directionX / dirLen;
+  const dy = directionY / dirLen;
+
+  // Rotate direction into ship-local space (inverse of ship heading)
+  const cos = Math.cos(-shipHeading);
+  const sin = Math.sin(-shipHeading);
+  const localDx = dx * cos - dy * sin;
+  const localDy = dx * sin + dy * cos;
+
+  // Find furthest intersection with any collision circle
+  let maxT = 0;
+
+  for (const circle of SHIP_COLLISION_CIRCLES) {
+    const t = rayCircleIntersection(
+      0, 0,           // Ray origin (ship center in local space)
+      localDx, localDy, // Ray direction
+      circle.offsetX, circle.offsetY, circle.radius
+    );
+
+    if (t !== null && t > maxT) {
+      maxT = t;
+    }
+  }
+
+  if (maxT === 0) return null;
+
+  // Compute intersection point in ship-local space
+  const localX = localDx * maxT;
+  const localY = localDy * maxT;
+
+  // Convert to deck coordinates (add deck origin offset)
+  return {
+    x: SHIP_ORIGIN_X + localX,
+    y: SHIP_ORIGIN_Y + localY,
+  };
+}
+
+/**
+ * Computes ray-circle intersection.
+ * Ray: P(t) = origin + t * direction, t >= 0
+ * Circle: |P - center|² = radius²
+ * 
+ * @returns The positive t value of intersection, or null if no intersection
+ */
+function rayCircleIntersection(
+  originX: number,
+  originY: number,
+  dirX: number,
+  dirY: number,
+  centerX: number,
+  centerY: number,
+  radius: number
+): number | null {
+  // Vector from origin to circle center
+  const ocX = originX - centerX;
+  const ocY = originY - centerY;
+
+  // Quadratic coefficients: at² + bt + c = 0
+  const a = dirX * dirX + dirY * dirY;
+  const b = 2 * (ocX * dirX + ocY * dirY);
+  const c = ocX * ocX + ocY * ocY - radius * radius;
+
+  const discriminant = b * b - 4 * a * c;
+
+  if (discriminant < 0) {
+    return null; // No intersection
+  }
+
+  const sqrtD = Math.sqrt(discriminant);
+  const t1 = (-b - sqrtD) / (2 * a);
+  const t2 = (-b + sqrtD) / (2 * a);
+
+  // Return the furthest positive intersection (we want the exit point)
+  if (t2 >= 0) return t2;
+  if (t1 >= 0) return t1;
+  return null;
+}
