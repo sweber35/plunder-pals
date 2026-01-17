@@ -16,8 +16,8 @@ export class TilemapRenderer {
   private tilemapData: TilemapData;
 
   // Tile colors for different terrain types
+  // Tile 0 is transparent (not drawn) to show world layer behind
   private static readonly TILE_COLORS: Record<number, number> = {
-    0: 0x1a5276, // Water/empty - dark blue
     1: 0x8B4513, // Wood deck - saddle brown
   };
 
@@ -49,6 +49,10 @@ export class TilemapRenderer {
       for (let x = 0; x < width; x++) {
         const tileIndex = y * width + x;
         const tileId = terrain[tileIndex];
+        
+        // Skip tile 0 (transparent/empty) to show world layer behind
+        if (tileId === 0) continue;
+        
         const color = TilemapRenderer.TILE_COLORS[tileId] ?? 0x333333;
 
         const px = x * TILE_SIZE;

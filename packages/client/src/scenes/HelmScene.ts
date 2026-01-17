@@ -3,6 +3,8 @@ import type { IScene } from '../game/SceneManager';
 import type { GameContext } from '../game/GameContext';
 import { RowingGesture } from '../input/RowingGesture';
 import { INTERP_DELAY_MS } from '@plunder-pals/shared';
+import { OceanRenderer } from '../world/OceanRenderer';
+import { applyWorldCamera, type ShipPose } from '../world/ShipCamera';
 
 /**
  * Ship state snapshot for interpolation
@@ -23,7 +25,7 @@ export class HelmScene implements IScene {
   readonly container = new Container();
 
   // Rendering
-  private oceanBackground: Graphics | null = null;
+  private oceanRenderer: OceanRenderer | null = null;
   private shipSprite: Graphics | null = null;
   private label: Text | null = null;
   private coordsLabel: Text | null = null;
@@ -42,7 +44,7 @@ export class HelmScene implements IScene {
   private readonly zoomScale = 0.5;
 
   // Interpolated ship state for rendering
-  private renderedShip = { x: 0, y: 0, heading: 0 };
+  private renderedShip: ShipPose = { x: 0, y: 0, heading: 0 };
 
   // Cleanup function for ship state subscription
   private unsubscribeShipState: (() => void) | null = null;
@@ -53,8 +55,9 @@ export class HelmScene implements IScene {
     this.worldContainer = new Container();
     this.container.addChild(this.worldContainer);
 
-    // Create ocean background with grid (added to worldContainer - rotates with world)
-    this.createOceanWithGrid();
+    // Create ocean background with grid using OceanRenderer
+    this.oceanRenderer = new OceanRenderer();
+    this.worldContainer.addChild(this.oceanRenderer.container);
 
     // Create ship sprite (added to main container - stays fixed at screen center)
     this.createShipSprite();
@@ -118,42 +121,6 @@ export class HelmScene implements IScene {
 
     // Initial camera update
     this.updateCamera(ctx);
-  }
-
-  /**
-   * Creates ocean background with a grid pattern for visual reference
-   */
-  private createOceanWithGrid(): void {
-    if (!this.worldContainer) return;
-
-    this.oceanBackground = new Graphics();
-    
-    // Draw ocean
-    const oceanSize = 4000;
-    const half = oceanSize / 2;
-    this.oceanBackground.rect(-half, -half, oceanSize, oceanSize);
-    this.oceanBackground.fill({ color: 0x1E90FF });
-
-    // Draw grid lines for visual reference
-    const gridSpacing = 200;
-    for (let x = -half; x <= half; x += gridSpacing) {
-      this.oceanBackground.moveTo(x, -half);
-      this.oceanBackground.lineTo(x, half);
-    }
-    for (let y = -half; y <= half; y += gridSpacing) {
-      this.oceanBackground.moveTo(-half, y);
-      this.oceanBackground.lineTo(half, y);
-    }
-    this.oceanBackground.stroke({ color: 0x4169E1, width: 2, alpha: 0.5 });
-
-    // Draw origin marker (big red X at 0,0)
-    this.oceanBackground.moveTo(-50, -50);
-    this.oceanBackground.lineTo(50, 50);
-    this.oceanBackground.moveTo(50, -50);
-    this.oceanBackground.lineTo(-50, 50);
-    this.oceanBackground.stroke({ color: 0xFF0000, width: 4 });
-
-    this.worldContainer.addChild(this.oceanBackground);
   }
 
   /**
@@ -229,9 +196,9 @@ export class HelmScene implements IScene {
       this.rowingGesture.destroy();
       this.rowingGesture = null;
     }
-    if (this.oceanBackground) {
-      this.oceanBackground.destroy();
-      this.oceanBackground = null;
+    if (this.oceanRenderer) {
+      this.oceanRenderer.destroy();
+      this.oceanRenderer = null;
     }
     if (this.shipSprite) {
       this.shipSprite.destroy();
@@ -295,26 +262,15 @@ export class HelmScene implements IScene {
       this.shipSprite.scale.set(this.zoomScale);
     }
 
-    // Rotate world around the ship's position
-    // We need to:
-    // 1. Translate world so ship position is at origin
-    // 2. Rotate by negative heading (so world rotates opposite to ship's heading)
-    // 3. Translate to screen center
-    // 4. Apply zoom scale
-    
-    // Set pivot to ship's world position
-    this.worldContainer.pivot.x = this.renderedShip.x;
-    this.worldContainer.pivot.y = this.renderedShip.y;
-    
-    // Position world container at screen center
-    this.worldContainer.x = screenCenterX;
-    this.worldContainer.y = screenCenterY;
-    
-    // Rotate world opposite to ship heading (so ship appears to always face up)
-    this.worldContainer.rotation = -this.renderedShip.heading;
-    
-    // Apply zoom
-    this.worldContainer.scale.set(this.zoomScale);
+    // Apply ship-centric camera transform using shared helper
+    // HelmScene uses panPx = (0, 0) since ship is always centered
+    applyWorldCamera(
+      this.worldContainer,
+      this.renderedShip,
+      { x: screenCenterX, y: screenCenterY },
+      this.zoomScale,
+      { x: 0, y: 0 }
+    );
   }
 
   private setupNetworkListeners(ctx: GameContext): void {

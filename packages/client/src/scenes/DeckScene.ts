@@ -9,13 +9,35 @@ import { FloatingJoystick, type ActivationZone } from '../input/FloatingJoystick
 import { POIProximityDetector } from '../input/POIProximityDetector';
 import { InterpolationBuffer } from '../net/InterpolationBuffer';
 import type { WorldData, Vec2, POI } from '@plunder-pals/shared';
-import { PLAYER_SPEED, PLAYER_RADIUS, TILE_SIZE, SNAP_THRESHOLD } from '@plunder-pals/shared';
+import { PLAYER_SPEED, PLAYER_RADIUS, TILE_SIZE, SNAP_THRESHOLD, INTERP_DELAY_MS } from '@plunder-pals/shared';
+import { OceanRenderer } from '../world/OceanRenderer';
+import { applyWorldCamera, type ShipPose } from '../world/ShipCamera';
 
 // Import the hardcoded ship deck data
 import shipDeckData from '../assets/shipDeck.json';
 
 // Lerp factor for smooth reconciliation (per second)
 const RECONCILE_LERP_SPEED = 10;
+
+// Deck-local ship origin (center of 320x320 deck)
+const SHIP_ORIGIN_X = 160;
+const SHIP_ORIGIN_Y = 160;
+
+// Camera pan smoothing rate (higher = faster response)
+const PAN_LERP_RATE = 12;
+
+// Deck zoom level (1.0 = normal)
+const DECK_ZOOM = 1.0;
+
+/**
+ * Ship state snapshot for interpolation
+ */
+interface ShipSnapshot {
+  x: number;
+  y: number;
+  heading: number;
+  timestamp: number;
+}
 
 /**
  * DeckScene - The scene where players walk around the ship deck.
@@ -31,6 +53,20 @@ export class DeckScene implements IScene {
   private label: Text | null = null;
   private debugMode: boolean = false;
 
+  // Two-layer rendering: worldLayer (behind) and deckLayer (front)
+  private worldLayer: Container | null = null;
+  private deckLayer: Container | null = null;
+  private oceanRenderer: OceanRenderer | null = null;
+
+  // Camera pan offset (smoothed)
+  private panPx: Vec2 = { x: 0, y: 0 };
+
+  // Ship interpolation (for world layer transform)
+  private shipSnapshots: ShipSnapshot[] = [];
+  private readonly maxSnapshots = 10;
+  private renderedShip: ShipPose = { x: 0, y: 0, heading: 0 };
+  private unsubscribeShipState: (() => void) | null = null;
+
   // Player movement
   private localPlayerSprite: Graphics | null = null;
   private localPlayerPosition: Vec2 = { x: 0, y: 0 };
@@ -42,9 +78,6 @@ export class DeckScene implements IScene {
 
   // Debug zone overlay
   private debugZoneOverlay: Graphics | null = null;
-
-  // World container for camera follow
-  private worldContainer: Container | null = null;
 
   // Remote players
   private remotePlayerSprites: Map<string, Graphics> = new Map();
@@ -80,17 +113,26 @@ export class DeckScene implements IScene {
     // Store world data in context for other systems to use
     ctx.worldData = worldData;
 
-    // Create world container for camera follow
-    this.worldContainer = new Container();
-    this.container.addChild(this.worldContainer);
+    // Create world layer (behind) - shows ocean/grid, rotates with ship heading
+    this.worldLayer = new Container();
+    this.container.addChild(this.worldLayer);
+
+    // Create ocean renderer and add to world layer
+    this.oceanRenderer = new OceanRenderer();
+    this.worldLayer.addChild(this.oceanRenderer.container);
+
+    // Create deck layer (front) - shows tilemap, players, POIs
+    // Does NOT rotate (player rotates with ship)
+    this.deckLayer = new Container();
+    this.container.addChild(this.deckLayer);
 
     // Create tilemap renderer
     this.tilemapRenderer = new TilemapRenderer(worldData.tilemap);
-    this.worldContainer.addChild(this.tilemapRenderer.getContainer());
+    this.deckLayer.addChild(this.tilemapRenderer.getContainer());
 
     // Create POI renderer
     this.poiRenderer = new POIRenderer(worldData.pois);
-    this.worldContainer.addChild(this.poiRenderer.getContainer());
+    this.deckLayer.addChild(this.poiRenderer.getContainer());
 
     // Create collision system
     this.collisionSystem = new CollisionSystem(worldData.tilemap);
@@ -100,16 +142,16 @@ export class DeckScene implements IScene {
 
     // Initialize POI highlight renderer
     this.poiHighlight = new POIHighlightRenderer();
-    this.worldContainer.addChild(this.poiHighlight.getGraphics());
+    this.deckLayer.addChild(this.poiHighlight.getGraphics());
 
     // Create players container (for remote players)
     this.playersContainer = new Container();
-    this.worldContainer.addChild(this.playersContainer);
+    this.deckLayer.addChild(this.playersContainer);
 
     // Create local player sprite (colored circle)
     this.localPlayerSprite = new Graphics();
     this.drawPlayerSprite();
-    this.worldContainer.addChild(this.localPlayerSprite);
+    this.deckLayer.addChild(this.localPlayerSprite);
 
     // Initialize player position - use server position if player already exists, otherwise center
     this.initializePlayerPosition(ctx, worldData);
@@ -117,7 +159,7 @@ export class DeckScene implements IScene {
     // Create joystick with activation zone in bottom-left region
     this.setupJoystick(ctx);
 
-    // Create joystick visual graphics (added to main container, not world container)
+    // Create joystick visual graphics (added to main container, not deck layer)
     this.joystickGraphics = new Graphics();
     this.container.addChild(this.joystickGraphics);
 
@@ -144,8 +186,8 @@ export class DeckScene implements IScene {
     this.label.y = 8;
     this.container.addChild(this.label);
 
-    // Initial camera update
-    this.updateCamera(ctx);
+    // Initial camera update (use large dt for instant positioning)
+    this.updateCamera(ctx, 1.0);
 
     // Set up network state listeners if connected
     this.setupNetworkListeners(ctx);
@@ -157,6 +199,9 @@ export class DeckScene implements IScene {
   private setupNetworkListeners(ctx: GameContext): void {
     if (!ctx.netClient) {
       console.log(`📍 setupNetworkListeners: No netClient available`);
+      // Initialize with default ship pose
+      this.renderedShip = { x: 0, y: 0, heading: 0 };
+      this.pushShipSnapshot(0, 0, 0);
       return;
     }
 
@@ -167,8 +212,110 @@ export class DeckScene implements IScene {
       this.processPlayersFromMessage(ctx, players);
     });
 
+    // Subscribe to ship state updates for world layer transform
+    this.renderedShip = { x: 0, y: 0, heading: 0 };
+    this.pushShipSnapshot(0, 0, 0);
+    
+    this.unsubscribeShipState = ctx.netClient.onShipState((data) => {
+      const { x, y, heading } = data;
+      
+      // Only push if values are valid and changed
+      if (!isNaN(x) && !isNaN(y) && !isNaN(heading)) {
+        const last = this.shipSnapshots[this.shipSnapshots.length - 1];
+        if (!last || x !== last.x || y !== last.y || heading !== last.heading) {
+          this.pushShipSnapshot(x, y, heading);
+        }
+      }
+    });
+
     // Set up POI network listeners
     this.setupPOIListeners(ctx);
+  }
+
+  /**
+   * Pushes a ship state snapshot for interpolation
+   */
+  private pushShipSnapshot(x: number, y: number, heading: number): void {
+    this.shipSnapshots.push({ x, y, heading, timestamp: Date.now() });
+    while (this.shipSnapshots.length > this.maxSnapshots) {
+      this.shipSnapshots.shift();
+    }
+  }
+
+  /**
+   * Updates ship interpolation from snapshots
+   */
+  private updateShipInterpolation(): void {
+    // If no snapshots, use default position
+    if (this.shipSnapshots.length === 0) {
+      this.renderedShip = { x: 0, y: 0, heading: 0 };
+      return;
+    }
+
+    if (this.shipSnapshots.length < 2) {
+      const s = this.shipSnapshots[0];
+      this.renderedShip = { x: s.x, y: s.y, heading: s.heading };
+      return;
+    }
+
+    const renderTime = Date.now() - INTERP_DELAY_MS;
+    let older: ShipSnapshot | null = null;
+    let newer: ShipSnapshot | null = null;
+
+    // Find the two snapshots that bracket renderTime
+    for (let i = 0; i < this.shipSnapshots.length - 1; i++) {
+      if (this.shipSnapshots[i].timestamp <= renderTime &&
+          this.shipSnapshots[i + 1].timestamp >= renderTime) {
+        older = this.shipSnapshots[i];
+        newer = this.shipSnapshots[i + 1];
+        break;
+      }
+    }
+
+    // If we found a valid interpolation pair, interpolate
+    if (older && newer) {
+      const duration = newer.timestamp - older.timestamp;
+      const elapsed = renderTime - older.timestamp;
+      const t = duration > 0 ? Math.min(1, elapsed / duration) : 1;
+
+      this.renderedShip.x = older.x + (newer.x - older.x) * t;
+      this.renderedShip.y = older.y + (newer.y - older.y) * t;
+      
+      // Interpolate heading with proper angle wrapping
+      let headingDiff = newer.heading - older.heading;
+      if (headingDiff > Math.PI) headingDiff -= Math.PI * 2;
+      if (headingDiff < -Math.PI) headingDiff += Math.PI * 2;
+      this.renderedShip.heading = older.heading + headingDiff * t;
+    } else {
+      // No valid pair found - extrapolate smoothly from the two most recent snapshots
+      const len = this.shipSnapshots.length;
+      const latest = this.shipSnapshots[len - 1];
+      const prev = this.shipSnapshots[len - 2];
+      
+      // Calculate velocity from the last two snapshots
+      const dt = (latest.timestamp - prev.timestamp) / 1000;
+      if (dt > 0 && dt < 0.5) {
+        const vx = (latest.x - prev.x) / dt;
+        const vy = (latest.y - prev.y) / dt;
+        
+        // Heading velocity with angle wrapping
+        let headingDiff = latest.heading - prev.heading;
+        if (headingDiff > Math.PI) headingDiff -= Math.PI * 2;
+        if (headingDiff < -Math.PI) headingDiff += Math.PI * 2;
+        const vHeading = headingDiff / dt;
+        
+        // Extrapolate from latest snapshot to renderTime
+        const extrapolateTime = (renderTime - latest.timestamp) / 1000;
+        const clampedExtrapolate = Math.max(-0.2, Math.min(0.2, extrapolateTime));
+        
+        this.renderedShip.x = latest.x + vx * clampedExtrapolate;
+        this.renderedShip.y = latest.y + vy * clampedExtrapolate;
+        this.renderedShip.heading = latest.heading + vHeading * clampedExtrapolate;
+      } else {
+        // Fallback: just use latest snapshot
+        this.renderedShip = { x: latest.x, y: latest.y, heading: latest.heading };
+      }
+    }
   }
   
   /**
@@ -261,6 +408,10 @@ export class DeckScene implements IScene {
     this.unsubscribePlayersState?.();
     this.unsubscribePlayersState = null;
 
+    // Clean up ship state listener
+    this.unsubscribeShipState?.();
+    this.unsubscribeShipState = null;
+
     // Clean up POI listeners
     this.unsubscribePOIStatus?.();
     this.unsubscribePOIGranted?.();
@@ -328,11 +479,26 @@ export class DeckScene implements IScene {
     // Clear world data from context
     ctx.worldData = null;
 
-    // Clean up world container
-    if (this.worldContainer) {
-      this.worldContainer.destroy();
-      this.worldContainer = null;
+    // Clean up ocean renderer
+    if (this.oceanRenderer) {
+      this.oceanRenderer.destroy();
+      this.oceanRenderer = null;
     }
+
+    // Clean up deck layer
+    if (this.deckLayer) {
+      this.deckLayer.destroy();
+      this.deckLayer = null;
+    }
+
+    // Clean up world layer
+    if (this.worldLayer) {
+      this.worldLayer.destroy();
+      this.worldLayer = null;
+    }
+
+    // Clear ship snapshots
+    this.shipSnapshots = [];
 
     // Clean up all children
     this.container.removeChildren();
@@ -349,14 +515,17 @@ export class DeckScene implements IScene {
     // Update remote players
     this.updateRemotePlayers(ctx);
 
+    // Update ship interpolation for world layer
+    this.updateShipInterpolation();
+
     // Update POI proximity detection
     this.updatePOIProximity(ctx);
 
     // Update POI highlight animation
     this.poiHighlight?.update(dt);
 
-    // Update camera to follow player
-    this.updateCamera(ctx);
+    // Update camera to follow player (applies to both layers)
+    this.updateCamera(ctx, dt);
 
     // Update joystick activation zone (in case screen resized)
     this.updateJoystickZone(ctx);
@@ -553,17 +722,45 @@ export class DeckScene implements IScene {
   }
 
   /**
-   * Updates camera to follow the local player
+   * Updates camera to follow the local player.
+   * Applies transforms to both worldLayer and deckLayer.
    */
-  private updateCamera(ctx: GameContext): void {
-    if (!this.worldContainer) return;
+  private updateCamera(ctx: GameContext, dt: number): void {
+    if (!this.worldLayer || !this.deckLayer) return;
 
-    // Center camera on player
     const screenCenterX = ctx.app.screen.width / 2;
     const screenCenterY = ctx.app.screen.height / 2;
+    const screenCenter = { x: screenCenterX, y: screenCenterY };
 
-    this.worldContainer.x = screenCenterX - this.localPlayerPosition.x;
-    this.worldContainer.y = screenCenterY - this.localPlayerPosition.y;
+    // Compute desired pan offset: (shipOrigin - playerPos) * zoom
+    // This centers the camera on the player
+    const desiredPanX = (SHIP_ORIGIN_X - this.localPlayerPosition.x) * DECK_ZOOM;
+    const desiredPanY = (SHIP_ORIGIN_Y - this.localPlayerPosition.y) * DECK_ZOOM;
+
+    // Smooth pan using exponential interpolation
+    const alpha = 1 - Math.exp(-dt * PAN_LERP_RATE);
+    this.panPx.x += (desiredPanX - this.panPx.x) * alpha;
+    this.panPx.y += (desiredPanY - this.panPx.y) * alpha;
+
+    // Apply ship-centric camera transform to world layer
+    // World layer rotates with ship heading
+    applyWorldCamera(
+      this.worldLayer,
+      this.renderedShip,
+      screenCenter,
+      DECK_ZOOM,
+      this.panPx
+    );
+
+    // Apply transform to deck layer
+    // Deck layer does NOT rotate (player rotates with ship)
+    // Pivot at ship origin (160, 160)
+    this.deckLayer.pivot.x = SHIP_ORIGIN_X;
+    this.deckLayer.pivot.y = SHIP_ORIGIN_Y;
+    this.deckLayer.position.x = screenCenterX + this.panPx.x;
+    this.deckLayer.position.y = screenCenterY + this.panPx.y;
+    this.deckLayer.scale.set(DECK_ZOOM);
+    // No rotation for deck layer
   }
 
   /**
