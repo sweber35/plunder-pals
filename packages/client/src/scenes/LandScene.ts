@@ -123,20 +123,20 @@ export class LandScene implements IScene {
     this.shipPlayersContainer = new Container();
     this.worldLayer.addChild(this.shipPlayersContainer);
 
-    // Create player layer (on top of world)
-    this.playerLayer = new Container();
-    this.worldLayer.addChild(this.playerLayer);
-
     // Initialize POI proximity detector (no static POIs on land, only runtime)
     this.poiProximity = new POIProximityDetector([]);
 
-    // Initialize POI renderer (for boarding POI)
+    // Initialize POI renderer (for boarding POI) - below players
     this.poiRenderer = new POIRenderer([]);
     this.worldLayer.addChild(this.poiRenderer.getContainer());
 
-    // Initialize POI highlight renderer
+    // Initialize POI highlight renderer - below players
     this.poiHighlight = new POIHighlightRenderer();
     this.worldLayer.addChild(this.poiHighlight.getGraphics());
+
+    // Create player layer (on top of POIs)
+    this.playerLayer = new Container();
+    this.worldLayer.addChild(this.playerLayer);
 
     // Create local player sprite
     this.localPlayerSprite = new Graphics();

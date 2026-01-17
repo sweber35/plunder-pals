@@ -141,7 +141,7 @@ export class DeckScene implements IScene {
     this.tilemapRenderer = new TilemapRenderer(worldData.tilemap);
     this.deckLayer.addChild(this.tilemapRenderer.getContainer());
 
-    // Create POI renderer
+    // Create POI renderer (below players)
     this.poiRenderer = new POIRenderer(worldData.pois);
     this.deckLayer.addChild(this.poiRenderer.getContainer());
 
@@ -151,15 +151,15 @@ export class DeckScene implements IScene {
     // Initialize POI proximity detector
     this.poiProximity = new POIProximityDetector(worldData.pois);
 
-    // Initialize POI highlight renderer
+    // Initialize POI highlight renderer (below players)
     this.poiHighlight = new POIHighlightRenderer();
     this.deckLayer.addChild(this.poiHighlight.getGraphics());
 
-    // Create players container (for remote players)
+    // Create players container (for remote players) - above POIs
     this.playersContainer = new Container();
     this.deckLayer.addChild(this.playersContainer);
 
-    // Create local player sprite (colored circle)
+    // Create local player sprite (colored circle) - above remote players
     this.localPlayerSprite = new Graphics();
     this.drawPlayerSprite();
     this.deckLayer.addChild(this.localPlayerSprite);
