@@ -84,6 +84,8 @@ export class DeckScene implements IScene {
 
   // Remote players
   private remotePlayerSprites: Map<string, Graphics> = new Map();
+  private landPlayerSprites: Map<string, Graphics> = new Map();
+  private landPlayerBuffers: Map<string, InterpolationBuffer> = new Map();
   private playersContainer: Container | null = null;
 
   // Server reconciliation
@@ -343,7 +345,7 @@ export class DeckScene implements IScene {
           this.handleServerPositionUpdate({ x: player.deckX, y: player.deckY });
         }
       } else {
-        // Handle remote player - only render if they're on ship
+        // Handle remote players on ship
         if (player.surface === 'ship') {
           if (!this.remotePlayerSprites.has(player.id)) {
             // Create sprite for new remote player
@@ -367,8 +369,33 @@ export class DeckScene implements IScene {
           if (sprite) {
             sprite.rotation = player.heading;
           }
-        } else {
-          // Player is not on ship, remove their sprite if it exists
+
+          // Remove from land sprites if they switched surfaces
+          if (this.landPlayerSprites.has(player.id)) {
+            this.removeLandPlayerSprite(player.id);
+          }
+        } else if (player.surface === 'land') {
+          // Handle players on land (render in world layer at world coordinates)
+          if (!this.landPlayerSprites.has(player.id)) {
+            this.createLandPlayerSprite(player.id);
+            // Create interpolation buffer for smooth movement
+            const buffer = new InterpolationBuffer();
+            buffer.push(player.worldX, player.worldY, Date.now());
+            this.landPlayerBuffers.set(player.id, buffer);
+          } else {
+            // Update interpolation buffer
+            const buf = this.landPlayerBuffers.get(player.id);
+            if (buf) {
+              buf.push(player.worldX, player.worldY, Date.now());
+            }
+          }
+
+          const sprite = this.landPlayerSprites.get(player.id);
+          if (sprite) {
+            sprite.rotation = player.heading;
+          }
+
+          // Remove from ship sprites if they switched surfaces
           if (this.remotePlayerSprites.has(player.id)) {
             this.removeRemotePlayerSprite(player.id);
             ctx.interpolationBuffers.delete(player.id);
@@ -383,6 +410,12 @@ export class DeckScene implements IScene {
         console.log(`📍 processPlayersFromMessage: Removing sprite for player ${sessionId}`);
         this.removeRemotePlayerSprite(sessionId);
         ctx.interpolationBuffers.delete(sessionId);
+      }
+    });
+
+    this.landPlayerSprites.forEach((_, sessionId) => {
+      if (!currentPlayerIds.has(sessionId)) {
+        this.removeLandPlayerSprite(sessionId);
       }
     });
   }
@@ -484,6 +517,11 @@ export class DeckScene implements IScene {
     // Clean up remote player sprites
     this.remotePlayerSprites.forEach((sprite) => sprite.destroy());
     this.remotePlayerSprites.clear();
+
+    // Clean up land player sprites
+    this.landPlayerSprites.forEach((sprite) => sprite.destroy());
+    this.landPlayerSprites.clear();
+    this.landPlayerBuffers.clear();
 
     // Clean up players container
     if (this.playersContainer) {
@@ -733,6 +771,18 @@ export class DeckScene implements IScene {
         sprite.y = pos.y;
       }
     });
+
+    // Update land players from their interpolation buffers
+    this.landPlayerBuffers.forEach((buffer, playerId) => {
+      const sprite = this.landPlayerSprites.get(playerId);
+      if (!sprite) return;
+
+      const pos = buffer.getInterpolatedPosition(renderTime);
+      if (pos) {
+        sprite.x = pos.x;
+        sprite.y = pos.y;
+      }
+    });
   }
 
   /**
@@ -769,6 +819,42 @@ export class DeckScene implements IScene {
       sprite.destroy();
       this.remotePlayerSprites.delete(playerId);
     }
+  }
+
+  /**
+   * Creates a sprite for a player on land (rendered in deck-relative coordinates)
+   */
+  private createLandPlayerSprite(playerId: string): void {
+    if (this.landPlayerSprites.has(playerId) || !this.worldLayer) return;
+
+    const sprite = new Graphics();
+
+    // Cyan for land players (same as local land player color)
+    sprite.circle(0, 0, PLAYER_RADIUS);
+    sprite.fill({ color: 0x00FFFF });
+    sprite.stroke({ color: 0x008888, width: 2 });
+
+    sprite.poly([
+      { x: 0, y: -PLAYER_RADIUS - 4 },
+      { x: -4, y: -PLAYER_RADIUS + 2 },
+      { x: 4, y: -PLAYER_RADIUS + 2 },
+    ]);
+    sprite.fill({ color: 0x00FFFF });
+
+    this.worldLayer.addChild(sprite);
+    this.landPlayerSprites.set(playerId, sprite);
+  }
+
+  /**
+   * Removes a land player sprite
+   */
+  private removeLandPlayerSprite(playerId: string): void {
+    const sprite = this.landPlayerSprites.get(playerId);
+    if (sprite) {
+      sprite.destroy();
+      this.landPlayerSprites.delete(playerId);
+    }
+    this.landPlayerBuffers.delete(playerId);
   }
 
   /**

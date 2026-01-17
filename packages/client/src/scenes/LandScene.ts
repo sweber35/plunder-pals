@@ -8,6 +8,7 @@ import { POIHighlightRenderer } from '../world/POIHighlightRenderer.js';
 import { InterpolationBuffer } from '../net/InterpolationBuffer.js';
 import { OceanRenderer } from '../world/OceanRenderer.js';
 import { WorldTerrainRenderer } from '../world/WorldTerrainRenderer.js';
+import { ShipRenderer } from '../world/ShipRenderer.js';
 import { computeBoardingPOI, type ShipPose } from '../world/BoardingPOI.js';
 import type { Vec2, POI } from '@plunder-pals/shared';
 import {
@@ -16,6 +17,7 @@ import {
   SNAP_THRESHOLD,
   INTERP_DELAY_MS,
   worldTerrain,
+  deckToWorld,
 } from '@plunder-pals/shared';
 
 // Lerp factor for smooth reconciliation (per second)
@@ -50,6 +52,8 @@ export class LandScene implements IScene {
   private playerLayer: Container | null = null;
   private oceanRenderer: OceanRenderer | null = null;
   private terrainRenderer: WorldTerrainRenderer | null = null;
+  private shipRenderer: ShipRenderer | null = null;
+  private shipPlayersContainer: Container | null = null;
 
   // UI
   private label: Text | null = null;
@@ -73,6 +77,8 @@ export class LandScene implements IScene {
 
   // Remote players
   private remotePlayerSprites: Map<string, Graphics> = new Map();
+  private shipPlayerSprites: Map<string, Graphics> = new Map();
+  private shipPlayerBuffers: Map<string, InterpolationBuffer> = new Map();
 
   // Server reconciliation
   private serverPositionTarget: Vec2 | null = null;
@@ -108,6 +114,14 @@ export class LandScene implements IScene {
     // Create terrain renderer
     this.terrainRenderer = new WorldTerrainRenderer(worldTerrain);
     this.worldLayer.addChild(this.terrainRenderer.container);
+
+    // Create ship renderer (shows ship from world view)
+    this.shipRenderer = new ShipRenderer();
+    this.worldLayer.addChild(this.shipRenderer.displayObject);
+
+    // Create container for players on ship (rendered in world space)
+    this.shipPlayersContainer = new Container();
+    this.worldLayer.addChild(this.shipPlayersContainer);
 
     // Create player layer (on top of world)
     this.playerLayer = new Container();
@@ -273,7 +287,7 @@ export class LandScene implements IScene {
           this.handleServerPositionUpdate({ x: player.worldX, y: player.worldY });
         }
       } else {
-        // Handle remote player - only render if they're on land
+        // Handle remote players on land
         if (player.surface === 'land') {
           if (!this.remotePlayerSprites.has(player.id)) {
             this.createRemotePlayerSprite(player.id);
@@ -291,8 +305,34 @@ export class LandScene implements IScene {
           if (sprite) {
             sprite.rotation = player.heading;
           }
-        } else {
-          // Player is not on land, remove their sprite if it exists
+
+          // Remove from ship sprites if they switched surfaces
+          if (this.shipPlayerSprites.has(player.id)) {
+            this.removeShipPlayerSprite(player.id);
+          }
+        } else if (player.surface === 'ship') {
+          // Handle players on ship (render in world space)
+          // Store deck coordinates in interpolation buffer, transform to world in update
+          if (!this.shipPlayerSprites.has(player.id)) {
+            this.createShipPlayerSprite(player.id);
+            // Create interpolation buffer for smooth movement (stores deck coords)
+            const buffer = new InterpolationBuffer();
+            buffer.push(player.deckX, player.deckY, Date.now());
+            this.shipPlayerBuffers.set(player.id, buffer);
+          } else {
+            // Update interpolation buffer with deck coordinates
+            const buf = this.shipPlayerBuffers.get(player.id);
+            if (buf) {
+              buf.push(player.deckX, player.deckY, Date.now());
+            }
+          }
+
+          const sprite = this.shipPlayerSprites.get(player.id);
+          if (sprite) {
+            sprite.rotation = player.heading + this.renderedShip.heading;
+          }
+
+          // Remove from land sprites if they switched surfaces
           if (this.remotePlayerSprites.has(player.id)) {
             this.removeRemotePlayerSprite(player.id);
             ctx.interpolationBuffers.delete(player.id);
@@ -306,6 +346,12 @@ export class LandScene implements IScene {
       if (!currentPlayerIds.has(sessionId)) {
         this.removeRemotePlayerSprite(sessionId);
         ctx.interpolationBuffers.delete(sessionId);
+      }
+    });
+
+    this.shipPlayerSprites.forEach((_, sessionId) => {
+      if (!currentPlayerIds.has(sessionId)) {
+        this.removeShipPlayerSprite(sessionId);
       }
     });
   }
@@ -380,6 +426,23 @@ export class LandScene implements IScene {
     this.remotePlayerSprites.forEach((sprite) => sprite.destroy());
     this.remotePlayerSprites.clear();
 
+    // Clean up ship player sprites
+    this.shipPlayerSprites.forEach((sprite) => sprite.destroy());
+    this.shipPlayerSprites.clear();
+    this.shipPlayerBuffers.clear();
+
+    // Clean up ship renderer
+    if (this.shipRenderer) {
+      this.shipRenderer.destroy();
+      this.shipRenderer = null;
+    }
+
+    // Clean up ship players container
+    if (this.shipPlayersContainer) {
+      this.shipPlayersContainer.destroy();
+      this.shipPlayersContainer = null;
+    }
+
     // Clean up renderers
     if (this.oceanRenderer) {
       this.oceanRenderer.destroy();
@@ -423,8 +486,13 @@ export class LandScene implements IScene {
     // Update remote players
     this.updateRemotePlayers(ctx);
 
-    // Update ship interpolation (for boarding POI)
+    // Update ship interpolation (for boarding POI and ship rendering)
     this.updateShipInterpolation();
+
+    // Update ship renderer position
+    if (this.shipRenderer) {
+      this.shipRenderer.update(this.renderedShip.x, this.renderedShip.y, this.renderedShip.heading);
+    }
 
     // Update boarding POI
     this.updateBoardingPOI();
@@ -595,6 +663,26 @@ export class LandScene implements IScene {
         sprite.y = pos.y;
       }
     });
+
+    // Update ship players - interpolate deck coords then transform to world
+    this.shipPlayerBuffers.forEach((buffer, playerId) => {
+      const sprite = this.shipPlayerSprites.get(playerId);
+      if (!sprite) return;
+
+      const deckPos = buffer.getInterpolatedPosition(renderTime);
+      if (deckPos) {
+        // Transform interpolated deck position to world coordinates
+        const worldPos = deckToWorld(
+          deckPos.x,
+          deckPos.y,
+          this.renderedShip.x,
+          this.renderedShip.y,
+          this.renderedShip.heading
+        );
+        sprite.x = worldPos.x;
+        sprite.y = worldPos.y;
+      }
+    });
   }
 
   /**
@@ -629,6 +717,42 @@ export class LandScene implements IScene {
       sprite.destroy();
       this.remotePlayerSprites.delete(playerId);
     }
+  }
+
+  /**
+   * Creates a sprite for a player on the ship (rendered in world space)
+   */
+  private createShipPlayerSprite(playerId: string): void {
+    if (this.shipPlayerSprites.has(playerId) || !this.shipPlayersContainer) return;
+
+    const sprite = new Graphics();
+
+    // Orange for remote players on ship
+    sprite.circle(0, 0, PLAYER_RADIUS);
+    sprite.fill({ color: 0xFF6600 });
+    sprite.stroke({ color: 0xCC4400, width: 2 });
+
+    sprite.poly([
+      { x: 0, y: -PLAYER_RADIUS - 4 },
+      { x: -4, y: -PLAYER_RADIUS + 2 },
+      { x: 4, y: -PLAYER_RADIUS + 2 },
+    ]);
+    sprite.fill({ color: 0xFF6600 });
+
+    this.shipPlayersContainer.addChild(sprite);
+    this.shipPlayerSprites.set(playerId, sprite);
+  }
+
+  /**
+   * Removes a ship player sprite
+   */
+  private removeShipPlayerSprite(playerId: string): void {
+    const sprite = this.shipPlayerSprites.get(playerId);
+    if (sprite) {
+      sprite.destroy();
+      this.shipPlayerSprites.delete(playerId);
+    }
+    this.shipPlayerBuffers.delete(playerId);
   }
 
   /**
