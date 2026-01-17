@@ -37,4 +37,8 @@ export function stepPlayer(
   // Update player position
   player.x = resolved.x;
   player.y = resolved.y;
+
+  // Update player heading based on movement direction
+  // atan2 gives angle from positive X axis, add PI/2 to make 0 = facing up
+  player.heading = Math.atan2(input.y, input.x) + Math.PI / 2;
 }

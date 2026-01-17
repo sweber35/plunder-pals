@@ -198,14 +198,7 @@ export class ShipRoom extends Room<RoomState> {
     });
 
     // Update ship simulation with accumulated rowing power
-    const prevX = this.state.ship.x;
-    const prevY = this.state.ship.y;
     this.rowingPower = stepShip(this.state.ship, this.rowingPower, dt);
-    
-    // Log if ship moved
-    // if (this.state.ship.x !== prevX || this.state.ship.y !== prevY) {
-    //   console.log(`⛵ Ship moved to (${this.state.ship.x.toFixed(1)}, ${this.state.ship.y.toFixed(1)}) vel=(${this.state.ship.vx.toFixed(1)}, ${this.state.ship.vy.toFixed(1)})`);
-    // }
     
     // Broadcast ship state via custom message (workaround for nested schema sync issue)
     this.broadcast('ship/state', {
@@ -215,6 +208,19 @@ export class ShipRoom extends Room<RoomState> {
       vx: this.state.ship.vx,
       vy: this.state.ship.vy,
     });
+    
+    // Broadcast all player positions via custom message (workaround for schema sync issue)
+    const playersData: Array<{ id: string; x: number; y: number; heading: number; mode: string }> = [];
+    this.state.players.forEach((player, sessionId) => {
+      playersData.push({
+        id: sessionId,
+        x: player.x,
+        y: player.y,
+        heading: player.heading,
+        mode: player.mode,
+      });
+    });
+    this.broadcast('players/state', { players: playersData });
   }
 
   /**

@@ -67,6 +67,12 @@ export class DeckScene implements IScene {
   // Store position when leaving scene (for restoration when returning)
   private static savedPlayerPosition: Vec2 | null = null;
 
+  // Unsubscribe function for players state listener
+  private unsubscribePlayersState: (() => void) | null = null;
+
+  // Track joystick state for sending zero input on release
+  private wasJoystickActive: boolean = false;
+
   enter(ctx: GameContext, _params?: unknown): void {
     // Load world data from hardcoded JSON
     const worldData: WorldData = shipDeckData as WorldData;
@@ -149,105 +155,71 @@ export class DeckScene implements IScene {
    * Sets up listeners for network state changes
    */
   private setupNetworkListeners(ctx: GameContext): void {
-    const room = ctx.netClient?.getRoom();
-    if (!room) return;
+    if (!ctx.netClient) {
+      console.log(`📍 setupNetworkListeners: No netClient available`);
+      return;
+    }
 
-    console.log(`📍 setupNetworkListeners: Starting, checking existing players...`);
+    console.log(`📍 setupNetworkListeners: Setting up players state listener`);
 
-    // First, handle any players that already exist in the room state
-    // This is important when returning to the deck scene from another scene
-    let existingPlayerCount = 0;
-    room.state.players.forEach((player, sessionId) => {
-      existingPlayerCount++;
-      console.log(`📍 setupNetworkListeners: Found existing player ${sessionId} at (${player.x}, ${player.y})`);
-      if (sessionId === ctx.localPlayerId) {
-        // Initialize local player position from existing server state
-        this.localPlayerPosition = { x: player.x, y: player.y };
-        if (this.localPlayerSprite) {
-          this.localPlayerSprite.x = player.x;
-          this.localPlayerSprite.y = player.y;
-        }
-        console.log(`📍 setupNetworkListeners: Restored local player position: (${player.x}, ${player.y})`);
-        
-        // Listen for local player position changes (for reconciliation)
-        if (player.onChange) {
-          player.onChange(() => {
-            this.handleServerPositionUpdate({ x: player.x, y: player.y });
-          });
-        }
-      } else {
-        // Create interpolation buffer for existing remote player
-        const buffer = new InterpolationBuffer();
-        buffer.push(player.x, player.y, Date.now());
-        ctx.interpolationBuffers.set(sessionId, buffer);
-
-        // Create sprite for remote player
-        this.createRemotePlayerSprite(sessionId);
-
-        // Listen for position changes
-        if (player.onChange) {
-          player.onChange(() => {
-            const buf = ctx.interpolationBuffers.get(sessionId);
-            if (buf) {
-              buf.push(player.x, player.y, Date.now());
-            }
-          });
-        }
-      }
-    });
-    console.log(`📍 setupNetworkListeners: Found ${existingPlayerCount} existing players`);
-
-    // Listen for NEW player state changes (players joining after we set up listeners)
-    room.state.players.onAdd((player, sessionId) => {
-      console.log(`📍 onAdd: Player ${sessionId} added at (${player.x}, ${player.y})`);
-      // Skip local player
-      if (sessionId === ctx.localPlayerId) {
-        // Initialize local player position from server
-        this.localPlayerPosition = { x: player.x, y: player.y };
-        if (this.localPlayerSprite) {
-          this.localPlayerSprite.x = player.x;
-          this.localPlayerSprite.y = player.y;
-        }
-        console.log(`📍 onAdd: Set local player position to (${player.x}, ${player.y})`);
-        
-        // Listen for local player position changes (for reconciliation)
-        if (player.onChange) {
-          player.onChange(() => {
-            this.handleServerPositionUpdate({ x: player.x, y: player.y });
-          });
-        }
-        return;
-      }
-
-      // Create interpolation buffer for remote player
-      const buffer = new InterpolationBuffer();
-      buffer.push(player.x, player.y, Date.now());
-      ctx.interpolationBuffers.set(sessionId, buffer);
-
-      // Create sprite for remote player
-      this.createRemotePlayerSprite(sessionId);
-
-      // Listen for position changes
-      if (player.onChange) {
-        player.onChange(() => {
-          const buf = ctx.interpolationBuffers.get(sessionId);
-          if (buf) {
-            buf.push(player.x, player.y, Date.now());
-          }
-        });
-      }
-    });
-
-    room.state.players.onRemove((_player, sessionId) => {
-      // Remove interpolation buffer
-      ctx.interpolationBuffers.delete(sessionId);
-
-      // Remove sprite
-      this.removeRemotePlayerSprite(sessionId);
+    // Use custom message for player state updates (workaround for schema sync issue)
+    this.unsubscribePlayersState = ctx.netClient.onPlayersState((players) => {
+      this.processPlayersFromMessage(ctx, players);
     });
 
     // Set up POI network listeners
     this.setupPOIListeners(ctx);
+  }
+  
+  /**
+   * Process players from custom message
+   */
+  private processPlayersFromMessage(ctx: GameContext, players: Array<{ id: string; x: number; y: number; heading: number; mode: string }>): void {
+    const currentPlayerIds = new Set<string>();
+    
+    for (const player of players) {
+      currentPlayerIds.add(player.id);
+      
+      if (player.id === ctx.localPlayerId) {
+        // Update local player position from server (reconciliation)
+        if (this.localPlayerSprite) {
+          this.handleServerPositionUpdate({ x: player.x, y: player.y });
+        }
+      } else {
+        // Handle remote player
+        if (!this.remotePlayerSprites.has(player.id)) {
+          // Create sprite for new remote player
+          console.log(`📍 processPlayersFromMessage: Creating sprite for remote player ${player.id} at (${player.x}, ${player.y})`);
+          this.createRemotePlayerSprite(player.id);
+          
+          // Create interpolation buffer
+          const buffer = new InterpolationBuffer();
+          buffer.push(player.x, player.y, Date.now());
+          ctx.interpolationBuffers.set(player.id, buffer);
+        } else {
+          // Update existing remote player's interpolation buffer
+          const buf = ctx.interpolationBuffers.get(player.id);
+          if (buf) {
+            buf.push(player.x, player.y, Date.now());
+          }
+        }
+        
+        // Update remote player rotation directly (no interpolation needed for heading)
+        const sprite = this.remotePlayerSprites.get(player.id);
+        if (sprite) {
+          sprite.rotation = player.heading;
+        }
+      }
+    }
+    
+    // Remove sprites for players no longer in state
+    this.remotePlayerSprites.forEach((_, sessionId) => {
+      if (!currentPlayerIds.has(sessionId)) {
+        console.log(`📍 processPlayersFromMessage: Removing sprite for player ${sessionId}`);
+        this.removeRemotePlayerSprite(sessionId);
+        ctx.interpolationBuffers.delete(sessionId);
+      }
+    });
   }
 
   /**
@@ -284,6 +256,10 @@ export class DeckScene implements IScene {
     // Save player position before exiting (for restoration when returning)
     DeckScene.savedPlayerPosition = { ...this.localPlayerPosition };
     console.log(`📍 exit: Saved player position: (${this.localPlayerPosition.x}, ${this.localPlayerPosition.y})`);
+
+    // Clean up players state listener
+    this.unsubscribePlayersState?.();
+    this.unsubscribePlayersState = null;
 
     // Clean up POI listeners
     this.unsubscribePOIStatus?.();
@@ -433,8 +409,24 @@ export class DeckScene implements IScene {
     if (!this.joystick || !this.collisionSystem || !this.localPlayerSprite) return;
 
     const state = this.joystick.getState();
+    const isMoving = state.active && (state.vec.x !== 0 || state.vec.y !== 0);
     
-    if (state.active && (state.vec.x !== 0 || state.vec.y !== 0)) {
+    // Send input to server only when:
+    // 1. Player is actively moving, OR
+    // 2. Joystick was just released (send one zero input to stop)
+    if (ctx.netClient) {
+      if (isMoving) {
+        ctx.netClient.sendMove(state.vec);
+      } else if (this.wasJoystickActive) {
+        // Joystick was just released - send zero to stop movement
+        ctx.netClient.sendMove({ x: 0, y: 0 });
+      }
+    }
+    
+    // Track joystick state for next frame
+    this.wasJoystickActive = isMoving;
+    
+    if (isMoving) {
       // Calculate movement delta
       const moveX = state.vec.x * PLAYER_SPEED * dt;
       const moveY = state.vec.y * PLAYER_SPEED * dt;
@@ -456,11 +448,6 @@ export class DeckScene implements IScene {
       // atan2 gives angle from positive X axis, but our sprite points up (negative Y)
       // So we add PI/2 to rotate from "right-facing" to "up-facing" reference
       this.localPlayerSprite.rotation = Math.atan2(state.vec.y, state.vec.x) + Math.PI / 2;
-
-      // Send movement input to server
-      if (ctx.netClient) {
-        ctx.netClient.sendMove(state.vec);
-      }
     }
   }
 

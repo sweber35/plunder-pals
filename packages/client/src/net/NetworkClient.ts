@@ -66,6 +66,9 @@ export class NetworkClient {
   private poiGrantedListeners: Array<(poiId: string) => void> = [];
   private poiDeniedListeners: Array<(poiId: string, reason: string) => void> = [];
 
+  // Players state listeners (custom message workaround for schema sync)
+  private playersStateListeners: Array<(players: Array<{ id: string; x: number; y: number; heading: number; mode: string }>) => void> = [];
+
   /**
    * Connects to the Colyseus server.
    * Derives the server URL from the browser's location.hostname.
@@ -126,6 +129,13 @@ export class NetworkClient {
       }
     });
 
+    // Listen for players state updates (workaround for schema sync issue)
+    this.room.onMessage('players/state', (data: { players: Array<{ id: string; x: number; y: number; heading: number; mode: string }> }) => {
+      for (const listener of this.playersStateListeners) {
+        listener(data.players);
+      }
+    });
+
     console.log(`🚢 Joined room: ${roomName}`);
     return this.room;
   }
@@ -154,12 +164,22 @@ export class NetworkClient {
   }
 
   /**
+   * Checks if the room connection is open and ready to send messages.
+   */
+  private isConnectionOpen(): boolean {
+    if (!this.room) return false;
+    // Check if the underlying WebSocket connection is open
+    const connection = (this.room as unknown as { connection?: { isOpen?: boolean } }).connection;
+    return connection?.isOpen !== false;
+  }
+
+  /**
    * Updates the network client. Should be called every frame.
    * Handles rate-limited sending of inputs.
    * @param dt - Delta time in milliseconds
    */
   update(dt: number): void {
-    if (!this.room) return;
+    if (!this.room || !this.isConnectionOpen()) return;
 
     this.sendAccumulator += dt;
 
@@ -255,7 +275,7 @@ export class NetworkClient {
    * Requests to interact with a POI
    */
   sendPOIInteract(poiId: string): void {
-    if (!this.room) return;
+    if (!this.room || !this.isConnectionOpen()) return;
     this.seq++;
     this.room.send('input/poi-interact', { seq: this.seq, poiId });
   }
@@ -264,7 +284,7 @@ export class NetworkClient {
    * Releases a POI interaction
    */
   sendPOIRelease(poiId: string): void {
-    if (!this.room) return;
+    if (!this.room || !this.isConnectionOpen()) return;
     this.seq++;
     this.room.send('input/poi-release', { seq: this.seq, poiId });
   }
@@ -299,6 +319,17 @@ export class NetworkClient {
     return () => {
       const index = this.poiDeniedListeners.indexOf(listener);
       if (index !== -1) this.poiDeniedListeners.splice(index, 1);
+    };
+  }
+
+  /**
+   * Subscribe to players state updates (custom message workaround for schema sync)
+   */
+  onPlayersState(listener: (players: Array<{ id: string; x: number; y: number; heading: number; mode: string }>) => void): () => void {
+    this.playersStateListeners.push(listener);
+    return () => {
+      const index = this.playersStateListeners.indexOf(listener);
+      if (index !== -1) this.playersStateListeners.splice(index, 1);
     };
   }
 }

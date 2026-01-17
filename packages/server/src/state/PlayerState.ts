@@ -14,6 +14,9 @@ export class PlayerState extends Schema {
   /** Player's Y position in world coordinates */
   @type('number') y: number = 0;
 
+  /** Player's heading/rotation in radians (0 = facing up/north) */
+  @type('number') heading: number = 0;
+
   /** Player's current mode: 'deck' for walking, 'helm' for piloting */
   @type('string') mode: 'deck' | 'helm' = 'deck';
 }
