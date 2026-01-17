@@ -12,7 +12,7 @@ import type { Vec2, TilemapData, WorldTerrainData, PlayerStateData } from '@plun
 import {
   SERVER_TICK_HZ,
   TILE_SIZE,
-  SHIP_COLLISION_RADIUS,
+  SHIP_COLLISION_CIRCLES,
   WORLD_TILE_SIZE,
   worldTerrain,
   DOCK_MAX_DISTANCE_PX,
@@ -257,9 +257,10 @@ export class ShipRoom extends Room<RoomState> {
     const collisionResult = resolveShipTerrainCollision(
       this.state.ship.x,
       this.state.ship.y,
+      this.state.ship.heading,
       this.state.ship.vx,
       this.state.ship.vy,
-      SHIP_COLLISION_RADIUS,
+      SHIP_COLLISION_CIRCLES,
       this.worldTerrain,
       WORLD_TILE_SIZE
     );

@@ -9,7 +9,20 @@ export const PLAYER_RADIUS = 12;
 
 // World terrain
 export const WORLD_TILE_SIZE = 32; // Same as deck TILE_SIZE
-export const SHIP_COLLISION_RADIUS = 40; // Ship collision circle radius
+
+// Ship collision circles (offsets from ship center, radius)
+// Ship is 320x320 px, boat-shaped: narrow at bow/stern, wide in middle
+export interface CollisionCircle {
+  offsetX: number;  // Offset from ship center along ship's local X axis
+  offsetY: number;  // Offset from ship center along ship's local Y axis (negative = bow, positive = stern)
+  radius: number;
+}
+
+export const SHIP_COLLISION_CIRCLES: CollisionCircle[] = [
+  { offsetX: 0, offsetY: -80, radius: 64 },   // Bow (narrow front)
+  { offsetX: 0, offsetY: 0, radius: 96 },     // Mid (widest part)
+  { offsetX: 0, offsetY: 72, radius: 96 },    // Stern (medium back)
+];
 
 // Network reconciliation
 export const SNAP_THRESHOLD = 32; // world units

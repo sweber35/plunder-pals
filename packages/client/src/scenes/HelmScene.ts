@@ -8,6 +8,7 @@ import { OceanRenderer } from '../world/OceanRenderer';
 import { WorldTerrainRenderer } from '../world/WorldTerrainRenderer';
 import { TilemapRenderer } from '../world/TilemapRenderer';
 import { POIRenderer } from '../world/POIRenderer';
+import { ShipCollisionDebug } from '../world/ShipCollisionDebug';
 import { InterpolationBuffer } from '../net/InterpolationBuffer';
 import { applyWorldCamera, type ShipPose } from '../world/ShipCamera';
 
@@ -41,6 +42,7 @@ export class HelmScene implements IScene {
   private terrainRenderer: WorldTerrainRenderer | null = null;
   private tilemapRenderer: TilemapRenderer | null = null;
   private poiRenderer: POIRenderer | null = null;
+  private shipCollisionDebug: ShipCollisionDebug | null = null;
   private shipContainer: Container | null = null;
   private playersContainer: Container | null = null;
   private remotePlayerSprites: Map<string, Graphics> = new Map();
@@ -104,6 +106,10 @@ export class HelmScene implements IScene {
     this.playersContainer = new Container();
     this.shipContainer.addChild(this.playersContainer);
 
+    // Create ship collision debug renderer (added last so it renders on top)
+    this.shipCollisionDebug = new ShipCollisionDebug();
+    this.shipContainer.addChild(this.shipCollisionDebug.container);
+
     // Set pivot to center of deck so it rotates around its center
     this.shipContainer.pivot.set(SHIP_ORIGIN_X, SHIP_ORIGIN_Y);
 
@@ -163,6 +169,9 @@ export class HelmScene implements IScene {
 
     // Create debug zone overlay (shows touch input zones)
     // Uncomment to enable: this.debugZoneOverlay = new Graphics(); this.container.addChild(this.debugZoneOverlay);
+
+    // Ship collision debug - uncomment to enable:
+    this.shipCollisionDebug!.visible = true;
 
     // Initial camera update
     this.updateCamera(ctx);
@@ -227,6 +236,10 @@ export class HelmScene implements IScene {
     if (this.poiRenderer) {
       this.poiRenderer.destroy();
       this.poiRenderer = null;
+    }
+    if (this.shipCollisionDebug) {
+      this.shipCollisionDebug.destroy();
+      this.shipCollisionDebug = null;
     }
     // Clean up remote player sprites
     this.remotePlayerSprites.forEach((sprite) => sprite.destroy());

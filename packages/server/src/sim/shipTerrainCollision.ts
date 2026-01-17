@@ -1,4 +1,4 @@
-import type { WorldTerrainData } from '@plunder-pals/shared';
+import type { WorldTerrainData, CollisionCircle } from '@plunder-pals/shared';
 import { TERRAIN_SAND, WORLD_TILE_SIZE } from '@plunder-pals/shared';
 
 /**
@@ -163,15 +163,40 @@ function computeCollisionCorrection(
 
 
 /**
- * Resolves ship collision with terrain.
- * Treats ship as a circle, terrain tiles as axis-aligned boxes.
- * Supports sliding along edges by preserving perpendicular velocity.
+ * Transforms a collision circle's offset from ship-local space to world space
+ * based on ship heading.
+ */
+function transformCircleToWorld(
+  circle: CollisionCircle,
+  shipX: number,
+  shipY: number,
+  shipHeading: number
+): { x: number; y: number; radius: number } {
+  const cos = Math.cos(shipHeading);
+  const sin = Math.sin(shipHeading);
+  
+  // Rotate offset by ship heading
+  const worldOffsetX = circle.offsetX * cos - circle.offsetY * sin;
+  const worldOffsetY = circle.offsetX * sin + circle.offsetY * cos;
+  
+  return {
+    x: shipX + worldOffsetX,
+    y: shipY + worldOffsetY,
+    radius: circle.radius,
+  };
+}
+
+/**
+ * Resolves ship collision with terrain using multiple collision circles.
+ * Each circle is transformed to world space based on ship heading,
+ * then checked against terrain tiles.
  * 
- * @param shipX - Ship X position
- * @param shipY - Ship Y position
+ * @param shipX - Ship center X position
+ * @param shipY - Ship center Y position
+ * @param shipHeading - Ship heading in radians
  * @param shipVx - Ship X velocity
  * @param shipVy - Ship Y velocity
- * @param shipRadius - Ship collision radius
+ * @param collisionCircles - Array of collision circles defining ship shape
  * @param terrain - World terrain data
  * @param tileSize - Size of terrain tiles in world units
  * @returns Collision result with resolved position and velocity
@@ -179,9 +204,10 @@ function computeCollisionCorrection(
 export function resolveShipTerrainCollision(
   shipX: number,
   shipY: number,
+  shipHeading: number,
   shipVx: number,
   shipVy: number,
-  shipRadius: number,
+  collisionCircles: CollisionCircle[],
   terrain: WorldTerrainData,
   tileSize: number = WORLD_TILE_SIZE
 ): CollisionResult {
@@ -191,35 +217,60 @@ export function resolveShipTerrainCollision(
   let resolvedVy = shipVy;
   let collided = false;
 
-  // Iteratively resolve collisions (handle corners and multiple tiles)
+  // Iteratively resolve collisions across all circles
   const maxIterations = 4;
-  for (let i = 0; i < maxIterations; i++) {
-    const correction = computeCollisionCorrection(
-      resolvedX,
-      resolvedY,
-      shipRadius,
-      terrain,
-      tileSize
-    );
+  
+  for (let iter = 0; iter < maxIterations; iter++) {
+    let maxCorrectionMag = 0;
+    let bestCorrectionX = 0;
+    let bestCorrectionY = 0;
+    let bestNormalX = 0;
+    let bestNormalY = 0;
 
-    if (correction.correctionX === 0 && correction.correctionY === 0) {
+    // Check each collision circle
+    for (const circle of collisionCircles) {
+      const worldCircle = transformCircleToWorld(circle, resolvedX, resolvedY, shipHeading);
+      
+      const correction = computeCollisionCorrection(
+        worldCircle.x,
+        worldCircle.y,
+        worldCircle.radius,
+        terrain,
+        tileSize
+      );
+
+      const correctionMag = Math.sqrt(
+        correction.correctionX * correction.correctionX +
+        correction.correctionY * correction.correctionY
+      );
+
+      // Keep the largest correction (deepest penetration)
+      if (correctionMag > maxCorrectionMag) {
+        maxCorrectionMag = correctionMag;
+        bestCorrectionX = correction.correctionX;
+        bestCorrectionY = correction.correctionY;
+        bestNormalX = correction.normalX;
+        bestNormalY = correction.normalY;
+      }
+    }
+
+    if (maxCorrectionMag < 0.001) {
       break;
     }
 
     collided = true;
 
-    // Apply position correction
-    resolvedX += correction.correctionX;
-    resolvedY += correction.correctionY;
+    // Apply position correction to ship center
+    resolvedX += bestCorrectionX;
+    resolvedY += bestCorrectionY;
 
     // Remove velocity component in collision direction (allow sliding)
-    // Project velocity onto collision normal and subtract it
-    const velDotNormal = resolvedVx * correction.normalX + resolvedVy * correction.normalY;
+    const velDotNormal = resolvedVx * bestNormalX + resolvedVy * bestNormalY;
     
     // Only remove velocity if moving into the collision
     if (velDotNormal < 0) {
-      resolvedVx -= velDotNormal * correction.normalX;
-      resolvedVy -= velDotNormal * correction.normalY;
+      resolvedVx -= velDotNormal * bestNormalX;
+      resolvedVy -= velDotNormal * bestNormalY;
     }
   }
 
