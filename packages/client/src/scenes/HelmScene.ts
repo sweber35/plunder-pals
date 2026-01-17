@@ -62,7 +62,7 @@ export class HelmScene implements IScene {
   private readonly maxSnapshots = 10; // Need enough snapshots to cover INTERP_DELAY_MS window
 
   // Zoom level for helm view (< 1 = zoomed out)
-  private readonly zoomScale = 0.5;
+  private readonly zoomScale = 0.4;
 
   // Interpolated ship state for rendering
   private renderedShip: ShipPose = { x: 0, y: 0, heading: 0 };
