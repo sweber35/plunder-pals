@@ -40,3 +40,6 @@ export const DOCK_MAX_DISTANCE_PX = 192;      // Max distance for docking
 export const DOCK_INTERACT_RANGE_PX = 48;     // POI interaction range
 export const SHORE_SPAWN_INSET_PX = 16;       // Inland offset for spawn
 export const LAND_PLAYER_SPEED = PLAYER_SPEED; // Same speed on land as on deck
+
+// Dig action constants
+export const DIG_DURATION_MS = 2000;          // Time to complete a dig action

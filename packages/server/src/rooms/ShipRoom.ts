@@ -1,5 +1,5 @@
 import { Room, Client } from '@colyseus/core';
-import { RoomState } from '../state/RoomState.js';
+import { RoomState, DebugTreasureState } from '../state/RoomState.js';
 import { PlayerState } from '../state/PlayerState.js';
 import { POIOccupancy } from '../state/POIOccupancy.js';
 import { CollisionSystem } from '../sim/collision.js';
@@ -8,7 +8,8 @@ import { stepPlayer, type ShipPose } from '../sim/playerSim.js';
 import { stepShip, type RowingPower } from '../sim/shipSim.js';
 import { resolveShipTerrainCollision } from '../sim/shipTerrainCollision.js';
 import { computeDocking } from '../sim/docking.js';
-import type { Vec2, TilemapData, WorldTerrainData, PlayerStateData } from '@plunder-pals/shared';
+import { buildIslandIndex, islandIdAt, type TileCoord } from '../sim/islandIndex.js';
+import type { Vec2, TilemapData, WorldTerrainData, PlayerStateData, DigFailReason } from '@plunder-pals/shared';
 import {
   SERVER_TICK_HZ,
   TILE_SIZE,
@@ -23,7 +24,32 @@ import {
   SHIP_ORIGIN_X,
   SHIP_ORIGIN_Y,
   PLAYER_RADIUS,
+  TERRAIN_SAND,
+  DIG_DURATION_MS,
 } from '@plunder-pals/shared';
+
+/**
+ * Buried treasure data structure (server-only, not synced to clients).
+ */
+interface BuriedTreasure {
+  tileX: number;
+  tileY: number;
+  revealed: boolean;
+  claimed: boolean;
+}
+
+/**
+ * Active dig state for a player (server-only).
+ */
+interface DigState {
+  tileX: number;
+  tileY: number;
+  startTime: number;
+  endTime: number;
+}
+
+/** Enable debug treasure reveal via environment variable */
+const DEBUG_REVEAL_TREASURE = true;//process.env.REVEAL_TREASURE_DEBUG === 'true';
 
 // Hardcoded ship deck tilemap (same as client)
 const shipDeckTilemap: TilemapData = {
@@ -78,6 +104,15 @@ export class ShipRoom extends Room<RoomState> {
   /** World terrain data for ship collision */
   private worldTerrain: WorldTerrainData;
 
+  /** Island ID grid from buildIslandIndex (server-only) */
+  private islandIdGrid: Int32Array = new Int32Array(0);
+
+  /** Buried treasure locations by island ID (server-only) */
+  private buriedTreasureByIslandId: Map<number, BuriedTreasure> = new Map();
+
+  /** Active dig states by session ID (server-only) */
+  private playerDigStates: Map<string, DigState> = new Map();
+
   /** Default spawn position (center of a 10x10 tilemap) */
   private readonly spawnX = 5 * TILE_SIZE + TILE_SIZE / 2;
   private readonly spawnY = 5 * TILE_SIZE + TILE_SIZE / 2;
@@ -95,6 +130,9 @@ export class ShipRoom extends Room<RoomState> {
     // Initialize POI occupancy states
     this.initializePOIOccupancy();
 
+    // Initialize buried treasure system
+    this.initializeBuriedTreasure();
+
     // Register message handlers
     this.onMessage('input/move', (client, message: { seq: number; move: Vec2 }) => {
       this.handleMoveInput(client.sessionId, message.move);
@@ -110,6 +148,10 @@ export class ShipRoom extends Room<RoomState> {
 
     this.onMessage('input/poi-release', (client, message: { seq: number; poiId: string }) => {
       this.handlePOIRelease(client, message.poiId);
+    });
+
+    this.onMessage('treasure/startDig', (client) => {
+      this.handleStartDig(client);
     });
 
     // Start the simulation loop
@@ -147,6 +189,19 @@ export class ShipRoom extends Room<RoomState> {
       yourId: client.sessionId,
     });
 
+    // Send debug treasures if enabled (workaround for schema sync issue)
+    if (DEBUG_REVEAL_TREASURE && this.buriedTreasureByIslandId.size > 0) {
+      const debugTreasures: Array<{ islandId: number; tileX: number; tileY: number }> = [];
+      this.buriedTreasureByIslandId.forEach((treasure, islandId) => {
+        debugTreasures.push({
+          islandId,
+          tileX: treasure.tileX,
+          tileY: treasure.tileY,
+        });
+      });
+      client.send('debug/treasures', { treasures: debugTreasures });
+    }
+
     console.log(`👤 Player ${client.sessionId} joined`);
   }
 
@@ -159,6 +214,9 @@ export class ShipRoom extends Room<RoomState> {
 
     // Clean up input storage
     this.playerInputs.delete(client.sessionId);
+
+    // Clean up dig state
+    this.playerDigStates.delete(client.sessionId);
 
     console.log(`👤 Player ${client.sessionId} left`);
   }
@@ -237,9 +295,18 @@ export class ShipRoom extends Room<RoomState> {
    */
   private simulationTick(dt: number): void {
     const shipPose = this.getShipPose();
+    const now = Date.now();
+
+    // Check for completed digs
+    this.checkCompletedDigs(now);
 
     // Update all players
     this.state.players.forEach((player, sessionId) => {
+      // Skip movement if player is digging
+      if (this.playerDigStates.has(sessionId)) {
+        return;
+      }
+      
       const input = this.playerInputs.get(sessionId) || { x: 0, y: 0 };
       stepPlayer(
         player,
@@ -293,6 +360,7 @@ export class ShipRoom extends Room<RoomState> {
         worldX: player.worldX,
         worldY: player.worldY,
         heading: player.heading,
+        isDigging: this.playerDigStates.has(sessionId),
       });
     });
     this.broadcast('players/state', { players: playersData });
@@ -522,5 +590,211 @@ export class ShipRoom extends Room<RoomState> {
         console.log(`🎯 Auto-released POI ${poiId} from disconnected player ${sessionId}`);
       }
     });
+  }
+
+  /**
+   * Initializes the buried treasure system.
+   * Builds island index and places one treasure per island.
+   */
+  private initializeBuriedTreasure(): void {
+    // Build island index from world terrain
+    const indexResult = buildIslandIndex(this.worldTerrain);
+    this.islandIdGrid = indexResult.islandIdGrid;
+
+    // Place one treasure per island
+    for (let islandId = 0; islandId < indexResult.islandCount; islandId++) {
+      const tiles = indexResult.islandTiles[islandId];
+      if (tiles.length === 0) continue;
+
+      // Select random tile from this island
+      const randomIndex = Math.floor(Math.random() * tiles.length);
+      const treasureTile = tiles[randomIndex];
+
+      this.buriedTreasureByIslandId.set(islandId, {
+        tileX: treasureTile.x,
+        tileY: treasureTile.y,
+        revealed: false,
+        claimed: false,
+      });
+    }
+
+    console.log(`💎 Placed ${this.buriedTreasureByIslandId.size} buried treasures on ${indexResult.islandCount} islands`);
+
+    // Populate debug state if enabled
+    if (DEBUG_REVEAL_TREASURE) {
+      this.state.debug.revealTreasure = true;
+      this.buriedTreasureByIslandId.forEach((treasure, islandId) => {
+        const debugTreasure = new DebugTreasureState();
+        debugTreasure.islandId = islandId;
+        debugTreasure.tileX = treasure.tileX;
+        debugTreasure.tileY = treasure.tileY;
+        this.state.debug.buriedTreasures.push(debugTreasure);
+      });
+      console.log(`🔍 Debug mode: treasure locations revealed`);
+    }
+  }
+
+  /**
+   * Checks for completed digs and processes results.
+   */
+  private checkCompletedDigs(now: number): void {
+    const completedDigs: string[] = [];
+    
+    this.playerDigStates.forEach((digState, sessionId) => {
+      if (now >= digState.endTime) {
+        completedDigs.push(sessionId);
+      }
+    });
+
+    for (const sessionId of completedDigs) {
+      const digState = this.playerDigStates.get(sessionId);
+      if (!digState) continue;
+
+      this.playerDigStates.delete(sessionId);
+      
+      // Find the client
+      const client = this.clients.find(c => c.sessionId === sessionId);
+      if (!client) continue;
+
+      // Process the dig result
+      this.processDig(client, digState.tileX, digState.tileY);
+    }
+  }
+
+  /**
+   * Handles a player starting a dig action.
+   */
+  private handleStartDig(client: Client): void {
+    const player = this.state.players.get(client.sessionId);
+    if (!player) return;
+
+    // Must be on land
+    if (player.surface !== 'land') {
+      client.send('treasure/digResult', {
+        tileX: 0,
+        tileY: 0,
+        success: false,
+        reason: 'not_on_land' as DigFailReason,
+      });
+      return;
+    }
+
+    // Can't dig if already digging
+    if (this.playerDigStates.has(client.sessionId)) {
+      client.send('treasure/digResult', {
+        tileX: 0,
+        tileY: 0,
+        success: false,
+        reason: 'already_digging' as DigFailReason,
+      });
+      return;
+    }
+
+    // Calculate tile from player position
+    const tileX = Math.floor((player.worldX - this.worldTerrain.originX) / WORLD_TILE_SIZE);
+    const tileY = Math.floor((player.worldY - this.worldTerrain.originY) / WORLD_TILE_SIZE);
+
+    // Validate tile bounds
+    const { width, height, tiles } = this.worldTerrain;
+    if (tileX < 0 || tileX >= width || tileY < 0 || tileY >= height) {
+      client.send('treasure/digResult', {
+        tileX,
+        tileY,
+        success: false,
+        reason: 'invalid_tile' as DigFailReason,
+      });
+      return;
+    }
+
+    const idx = tileY * width + tileX;
+
+    // Validate tile is sand (land)
+    if (tiles[idx] !== TERRAIN_SAND) {
+      client.send('treasure/digResult', {
+        tileX,
+        tileY,
+        success: false,
+        reason: 'not_on_land' as DigFailReason,
+      });
+      return;
+    }
+
+    // Start the dig
+    const now = Date.now();
+    this.playerDigStates.set(client.sessionId, {
+      tileX,
+      tileY,
+      startTime: now,
+      endTime: now + DIG_DURATION_MS,
+    });
+
+    // Notify client that dig has started
+    client.send('treasure/digStart', {
+      tileX,
+      tileY,
+      durationMs: DIG_DURATION_MS,
+    });
+
+    console.log(`⛏️ Player ${client.sessionId} started digging at (${tileX}, ${tileY})`);
+  }
+
+  /**
+   * Processes a completed dig action.
+   */
+  private processDig(client: Client, tileX: number, tileY: number): void {
+    // Get island ID for this tile
+    const islandId = islandIdAt(tileX, tileY, this.worldTerrain, this.islandIdGrid);
+    if (islandId < 0) {
+      client.send('treasure/digResult', {
+        tileX,
+        tileY,
+        success: false,
+        reason: 'invalid_tile' as DigFailReason,
+      });
+      return;
+    }
+
+    // Get treasure for this island
+    const treasure = this.buriedTreasureByIslandId.get(islandId);
+    if (!treasure) {
+      client.send('treasure/digResult', {
+        tileX,
+        tileY,
+        success: false,
+        reason: 'invalid_tile' as DigFailReason,
+      });
+      return;
+    }
+
+    // Check if already revealed
+    if (treasure.revealed) {
+      client.send('treasure/digResult', {
+        tileX,
+        tileY,
+        success: false,
+        reason: 'already_revealed' as DigFailReason,
+      });
+      return;
+    }
+
+    // Check if this is the treasure tile
+    if (tileX === treasure.tileX && tileY === treasure.tileY) {
+      // Found the treasure!
+      treasure.revealed = true;
+      client.send('treasure/digResult', {
+        tileX,
+        tileY,
+        success: true,
+      });
+      console.log(`💰 Player ${client.sessionId} found treasure on island ${islandId} at (${tileX}, ${tileY})`);
+    } else {
+      // Wrong tile, no treasure here
+      client.send('treasure/digResult', {
+        tileX,
+        tileY,
+        success: false,
+      });
+      console.log(`⛏️ Player ${client.sessionId} finished digging at (${tileX}, ${tileY}) - no treasure`);
+    }
   }
 }

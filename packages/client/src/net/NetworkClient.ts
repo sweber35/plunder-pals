@@ -1,5 +1,5 @@
 import { Client, Room } from 'colyseus.js';
-import type { Vec2 } from '@plunder-pals/shared';
+import type { Vec2, DigFailReason } from '@plunder-pals/shared';
 import { CLIENT_SEND_HZ } from '@plunder-pals/shared';
 
 /**
@@ -37,6 +37,10 @@ export interface RoomStateData {
   players: PlayersMap;
   ship: ShipStateData;
   worldId: string;
+  debug?: {
+    revealTreasure: boolean;
+    buriedTreasures: Array<{ islandId: number; tileX: number; tileY: number }>;
+  };
 }
 
 /**
@@ -67,7 +71,17 @@ export class NetworkClient {
   private poiDeniedListeners: Array<(poiId: string, reason: string) => void> = [];
 
   // Players state listeners (custom message workaround for schema sync)
-  private playersStateListeners: Array<(players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string }>) => void> = [];
+  private playersStateListeners: Array<(players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; isDigging?: boolean }>) => void> = [];
+
+  // Treasure dig result listeners
+  private digResultListeners: Array<(result: { tileX: number; tileY: number; success: boolean; reason?: DigFailReason }) => void> = [];
+
+  // Dig start listeners
+  private digStartListeners: Array<(data: { tileX: number; tileY: number; durationMs: number }) => void> = [];
+
+  // Debug treasures (received via custom message)
+  private debugTreasures: Array<{ islandId: number; tileX: number; tileY: number }> | null = null;
+  private debugTreasureListeners: Array<(treasures: Array<{ islandId: number; tileX: number; tileY: number }>) => void> = [];
 
   /**
    * Connects to the Colyseus server.
@@ -139,9 +153,32 @@ export class NetworkClient {
     });
 
     // Listen for players state updates (workaround for schema sync issue)
-    this.room.onMessage('players/state', (data: { players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string }> }) => {
+    this.room.onMessage('players/state', (data: { players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; isDigging?: boolean }> }) => {
       for (const listener of this.playersStateListeners) {
         listener(data.players);
+      }
+    });
+
+    // Listen for treasure dig start
+    this.room.onMessage('treasure/digStart', (data: { tileX: number; tileY: number; durationMs: number }) => {
+      for (const listener of this.digStartListeners) {
+        listener(data);
+      }
+    });
+
+    // Listen for treasure dig results
+    this.room.onMessage('treasure/digResult', (data: { tileX: number; tileY: number; success: boolean; reason?: DigFailReason }) => {
+      for (const listener of this.digResultListeners) {
+        listener(data);
+      }
+    });
+
+    // Listen for debug treasures (workaround for schema sync issue)
+    this.room.onMessage('debug/treasures', (data: { treasures: Array<{ islandId: number; tileX: number; tileY: number }> }) => {
+      console.log(`🔍 Received ${data.treasures.length} debug treasures`);
+      this.debugTreasures = data.treasures;
+      for (const listener of this.debugTreasureListeners) {
+        listener(data.treasures);
       }
     });
 
@@ -334,11 +371,63 @@ export class NetworkClient {
   /**
    * Subscribe to players state updates (custom message workaround for schema sync)
    */
-  onPlayersState(listener: (players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string }>) => void): () => void {
+  onPlayersState(listener: (players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; isDigging?: boolean }>) => void): () => void {
     this.playersStateListeners.push(listener);
     return () => {
       const index = this.playersStateListeners.indexOf(listener);
       if (index !== -1) this.playersStateListeners.splice(index, 1);
+    };
+  }
+
+  /**
+   * Sends a start dig request to the server
+   */
+  sendStartDig(): void {
+    if (!this.room || !this.isConnectionOpen()) return;
+    this.room.send('treasure/startDig', {});
+  }
+
+  /**
+   * Subscribe to dig start events
+   */
+  onDigStart(listener: (data: { tileX: number; tileY: number; durationMs: number }) => void): () => void {
+    this.digStartListeners.push(listener);
+    return () => {
+      const index = this.digStartListeners.indexOf(listener);
+      if (index !== -1) this.digStartListeners.splice(index, 1);
+    };
+  }
+
+  /**
+   * Subscribe to treasure dig result events
+   */
+  onDigResult(listener: (result: { tileX: number; tileY: number; success: boolean; reason?: DigFailReason }) => void): () => void {
+    this.digResultListeners.push(listener);
+    return () => {
+      const index = this.digResultListeners.indexOf(listener);
+      if (index !== -1) this.digResultListeners.splice(index, 1);
+    };
+  }
+
+  /**
+   * Gets the debug treasures (received via custom message)
+   */
+  getDebugTreasures(): Array<{ islandId: number; tileX: number; tileY: number }> | null {
+    return this.debugTreasures;
+  }
+
+  /**
+   * Subscribe to debug treasure updates
+   */
+  onDebugTreasures(listener: (treasures: Array<{ islandId: number; tileX: number; tileY: number }>) => void): () => void {
+    this.debugTreasureListeners.push(listener);
+    // If we already have treasures, notify immediately
+    if (this.debugTreasures) {
+      listener(this.debugTreasures);
+    }
+    return () => {
+      const index = this.debugTreasureListeners.indexOf(listener);
+      if (index !== -1) this.debugTreasureListeners.splice(index, 1);
     };
   }
 }

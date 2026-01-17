@@ -9,8 +9,9 @@ import { InterpolationBuffer } from '../net/InterpolationBuffer.js';
 import { OceanRenderer } from '../world/OceanRenderer.js';
 import { WorldTerrainRenderer } from '../world/WorldTerrainRenderer.js';
 import { ShipRenderer } from '../world/ShipRenderer.js';
+import { DebugTreasureRenderer } from '../world/DebugTreasureRenderer.js';
 import { computeBoardingPOI, type ShipPose } from '../world/BoardingPOI.js';
-import type { Vec2, POI } from '@plunder-pals/shared';
+import type { Vec2, POI, DigFailReason } from '@plunder-pals/shared';
 import {
   PLAYER_SPEED,
   PLAYER_RADIUS,
@@ -54,6 +55,7 @@ export class LandScene implements IScene {
   private terrainRenderer: WorldTerrainRenderer | null = null;
   private shipRenderer: ShipRenderer | null = null;
   private shipPlayersContainer: Container | null = null;
+  private debugTreasureRenderer: DebugTreasureRenderer | null = null;
 
   // UI
   private label: Text | null = null;
@@ -101,6 +103,15 @@ export class LandScene implements IScene {
   // Track joystick state for sending zero input on release
   private wasJoystickActive: boolean = false;
 
+  // Dig state tracking
+  private localPlayerIsDigging: boolean = false;
+  private onDigStartCallback: ((data: { tileX: number; tileY: number; durationMs: number }) => void) | null = null;
+  private onDigResult: ((result: { tileX: number; tileY: number; success: boolean; reason?: DigFailReason }) => void) | null = null;
+  private unsubscribeDigStart: (() => void) | null = null;
+
+  // Unsubscribe function for dig result listener
+  private unsubscribeDigResult: (() => void) | null = null;
+
   enter(ctx: GameContext, _params?: unknown): void {
     // Create world layer (ocean + terrain)
     this.worldLayer = new Container();
@@ -114,6 +125,10 @@ export class LandScene implements IScene {
     // Create terrain renderer
     this.terrainRenderer = new WorldTerrainRenderer(worldTerrain);
     this.worldLayer.addChild(this.terrainRenderer.container);
+
+    // Create debug treasure renderer (will be populated if debug mode is enabled)
+    this.debugTreasureRenderer = new DebugTreasureRenderer();
+    this.worldLayer.addChild(this.debugTreasureRenderer.container);
 
     // Create ship renderer (shows ship from world view)
     this.shipRenderer = new ShipRenderer();
@@ -210,6 +225,51 @@ export class LandScene implements IScene {
 
     // Set up POI network listeners
     this.setupPOIListeners(ctx);
+
+    // Set up dig start listener
+    this.unsubscribeDigStart = ctx.netClient.onDigStart((data) => {
+      this.localPlayerIsDigging = true;
+      if (this.onDigStartCallback) {
+        this.onDigStartCallback(data);
+      }
+      console.log(`⛏️ Started digging at (${data.tileX}, ${data.tileY}) for ${data.durationMs}ms`);
+    });
+
+    // Set up dig result listener
+    this.unsubscribeDigResult = ctx.netClient.onDigResult((result) => {
+      this.localPlayerIsDigging = false;
+      if (this.onDigResult) {
+        this.onDigResult(result);
+      }
+      if (result.success) {
+        console.log(`💰 Found treasure at (${result.tileX}, ${result.tileY})!`);
+      } else {
+        console.log(`🔍 No treasure at (${result.tileX}, ${result.tileY})${result.reason ? `: ${result.reason}` : ''}`);
+      }
+    });
+
+    // Load debug treasures if available
+    this.loadDebugTreasures(ctx);
+  }
+
+  /**
+   * Loads debug treasure markers if debug mode is enabled
+   */
+  private loadDebugTreasures(ctx: GameContext): void {
+    if (!ctx.netClient) return;
+
+    // Subscribe to debug treasures (uses custom message, not schema)
+    ctx.netClient.onDebugTreasures((treasures) => {
+      console.log(`🔍 Debug mode: showing ${treasures.length} treasure locations`);
+      this.debugTreasureRenderer?.setTreasures(treasures);
+    });
+
+    // Also check if we already have them cached
+    const cached = ctx.netClient.getDebugTreasures();
+    if (cached && cached.length > 0) {
+      console.log(`🔍 Debug mode: showing ${cached.length} cached treasure locations`);
+      this.debugTreasureRenderer?.setTreasures(cached);
+    }
   }
 
   /**
@@ -396,6 +456,15 @@ export class LandScene implements IScene {
     this.unsubscribePOIStatus = null;
     this.unsubscribePOIGranted = null;
 
+    this.unsubscribeDigResult?.();
+    this.unsubscribeDigResult = null;
+
+    this.unsubscribeDigStart?.();
+    this.unsubscribeDigStart = null;
+
+    // Reset dig state
+    this.localPlayerIsDigging = false;
+
     // Clean up POI systems
     this.poiHighlight?.destroy();
     this.poiHighlight = null;
@@ -454,6 +523,11 @@ export class LandScene implements IScene {
       this.terrainRenderer = null;
     }
 
+    if (this.debugTreasureRenderer) {
+      this.debugTreasureRenderer.destroy();
+      this.debugTreasureRenderer = null;
+    }
+
     // Clean up layers
     if (this.playerLayer) {
       this.playerLayer.destroy();
@@ -502,6 +576,9 @@ export class LandScene implements IScene {
 
     // Update POI highlight animation
     this.poiHighlight?.update(dt);
+
+    // Update debug treasure animation
+    this.debugTreasureRenderer?.update(dt);
 
     // Update camera to follow player
     this.updateCamera(ctx, dt);
@@ -911,5 +988,41 @@ export class LandScene implements IScene {
    */
   getLocalPlayerPosition(): Vec2 {
     return { ...this.localPlayerPosition };
+  }
+
+  /**
+   * Starts a dig action at the player's current position
+   */
+  startDig(ctx: GameContext): void {
+    if (!ctx.netClient) return;
+    ctx.netClient.sendStartDig();
+  }
+
+  /**
+   * Returns whether the local player is currently digging
+   */
+  isDigging(): boolean {
+    return this.localPlayerIsDigging;
+  }
+
+  /**
+   * Sets a callback for dig start events
+   */
+  setOnDigStart(callback: ((data: { tileX: number; tileY: number; durationMs: number }) => void) | null): void {
+    this.onDigStartCallback = callback;
+  }
+
+  /**
+   * Sets a callback for dig result events
+   */
+  setOnDigResult(callback: ((result: { tileX: number; tileY: number; success: boolean; reason?: DigFailReason }) => void) | null): void {
+    this.onDigResult = callback;
+  }
+
+  /**
+   * Sets the debug treasure locations to render
+   */
+  setDebugTreasures(treasures: Array<{ islandId: number; tileX: number; tileY: number }>): void {
+    this.debugTreasureRenderer?.setTreasures(treasures);
   }
 }

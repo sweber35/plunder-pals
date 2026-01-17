@@ -1,7 +1,24 @@
-import { Schema, type, MapSchema } from '@colyseus/schema';
+import { Schema, type, MapSchema, ArraySchema } from '@colyseus/schema';
 import { PlayerState } from './PlayerState.js';
 import { ShipState } from './ShipState.js';
 import { POIOccupancy } from './POIOccupancy.js';
+
+/**
+ * Debug treasure state for revealing treasure locations in debug mode.
+ */
+export class DebugTreasureState extends Schema {
+  @type('number') islandId: number = 0;
+  @type('number') tileX: number = 0;
+  @type('number') tileY: number = 0;
+}
+
+/**
+ * Debug state container for development/testing features.
+ */
+export class DebugState extends Schema {
+  @type('boolean') revealTreasure: boolean = false;
+  @type([DebugTreasureState]) buriedTreasures = new ArraySchema<DebugTreasureState>();
+}
 
 /**
  * RoomState is the root state schema for the ShipRoom.
@@ -19,4 +36,7 @@ export class RoomState extends Schema {
 
   /** World identifier (for future multi-world support) */
   @type('string') worldId: string = 'default';
+
+  /** Debug state for development features */
+  @type(DebugState) debug = new DebugState();
 }
