@@ -76,7 +76,9 @@ export class HelmScene implements IScene {
     this.container.addChild(this.worldContainer);
 
     // Create ocean background with grid using OceanRenderer
-    this.oceanRenderer = new OceanRenderer();
+    // Size ocean to match terrain dimensions (with some padding)
+    const oceanSize = Math.max(worldTerrain.width, worldTerrain.height) * 32 + 1000;
+    this.oceanRenderer = new OceanRenderer({ size: oceanSize });
     this.worldContainer.addChild(this.oceanRenderer.container);
 
     // Create terrain renderer (islands/landmasses) - added after ocean so terrain renders on top

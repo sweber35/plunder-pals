@@ -10,10 +10,12 @@
     "dev:all": "node scripts/print-urls.mjs && concurrently \"pnpm dev\" \"pnpm dev:server\"",
     "build": "pnpm -r build",
     "test": "pnpm -r test",
-    "tunnel": "cloudflared tunnel --url http://localhost:5173"
+    "tunnel": "cloudflared tunnel --url http://localhost:5173",
+    "seed:terrain": "npx tsx scripts/seedTerrain.ts"
   },
   "devDependencies": {
     "concurrently": "^8.2.2",
+    "tsx": "^4.21.0",
     "typescript": "^5.4.5"
   }
 }

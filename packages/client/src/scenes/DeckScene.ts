@@ -120,7 +120,9 @@ export class DeckScene implements IScene {
     this.container.addChild(this.worldLayer);
 
     // Create ocean renderer and add to world layer
-    this.oceanRenderer = new OceanRenderer();
+    // Size ocean to match terrain dimensions (with some padding)
+    const oceanSize = Math.max(worldTerrain.width, worldTerrain.height) * 32 + 1000;
+    this.oceanRenderer = new OceanRenderer({ size: oceanSize });
     this.worldLayer.addChild(this.oceanRenderer.container);
 
     // Create terrain renderer (islands/landmasses) - added after ocean so terrain renders on top
