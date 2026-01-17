@@ -10,6 +10,7 @@ import { OceanRenderer } from '../world/OceanRenderer.js';
 import { WorldTerrainRenderer } from '../world/WorldTerrainRenderer.js';
 import { ShipRenderer } from '../world/ShipRenderer.js';
 import { DebugTreasureRenderer } from '../world/DebugTreasureRenderer.js';
+import { DugSpotRenderer } from '../world/DugSpotRenderer.js';
 import { computeBoardingPOI, type ShipPose } from '../world/BoardingPOI.js';
 import type { Vec2, POI, DigFailReason } from '@plunder-pals/shared';
 import {
@@ -56,6 +57,7 @@ export class LandScene implements IScene {
   private shipRenderer: ShipRenderer | null = null;
   private shipPlayersContainer: Container | null = null;
   private debugTreasureRenderer: DebugTreasureRenderer | null = null;
+  private dugSpotRenderer: DugSpotRenderer | null = null;
 
   // UI
   private label: Text | null = null;
@@ -112,6 +114,9 @@ export class LandScene implements IScene {
   // Unsubscribe function for dig result listener
   private unsubscribeDigResult: (() => void) | null = null;
 
+  // Unsubscribe function for dug spots listener
+  private unsubscribeDugSpots: (() => void) | null = null;
+
   enter(ctx: GameContext, _params?: unknown): void {
     // Create world layer (ocean + terrain)
     this.worldLayer = new Container();
@@ -129,6 +134,10 @@ export class LandScene implements IScene {
     // Create debug treasure renderer (will be populated if debug mode is enabled)
     this.debugTreasureRenderer = new DebugTreasureRenderer();
     this.worldLayer.addChild(this.debugTreasureRenderer.container);
+
+    // Create dug spot renderer (shows where players have dug)
+    this.dugSpotRenderer = new DugSpotRenderer();
+    this.worldLayer.addChild(this.dugSpotRenderer.container);
 
     // Create ship renderer (shows ship from world view)
     this.shipRenderer = new ShipRenderer();
@@ -270,6 +279,11 @@ export class LandScene implements IScene {
       console.log(`🔍 Debug mode: showing ${cached.length} cached treasure locations`);
       this.debugTreasureRenderer?.setTreasures(cached);
     }
+
+    // Subscribe to dug spots
+    this.unsubscribeDugSpots = ctx.netClient.onDugSpot((spot) => {
+      this.dugSpotRenderer?.addSpot(spot.tileX, spot.tileY);
+    });
   }
 
   /**
@@ -527,6 +541,14 @@ export class LandScene implements IScene {
       this.debugTreasureRenderer.destroy();
       this.debugTreasureRenderer = null;
     }
+
+    if (this.dugSpotRenderer) {
+      this.dugSpotRenderer.destroy();
+      this.dugSpotRenderer = null;
+    }
+
+    this.unsubscribeDugSpots?.();
+    this.unsubscribeDugSpots = null;
 
     // Clean up layers
     if (this.playerLayer) {

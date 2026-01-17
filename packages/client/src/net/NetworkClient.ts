@@ -83,6 +83,10 @@ export class NetworkClient {
   private debugTreasures: Array<{ islandId: number; tileX: number; tileY: number }> | null = null;
   private debugTreasureListeners: Array<(treasures: Array<{ islandId: number; tileX: number; tileY: number }>) => void> = [];
 
+  // Dug spots tracking
+  private dugSpots: Set<string> = new Set();
+  private dugSpotListeners: Array<(spot: { tileX: number; tileY: number }) => void> = [];
+
   /**
    * Connects to the Colyseus server.
    * Uses same-origin /colyseus path for tunnel/proxy compatibility.
@@ -179,6 +183,29 @@ export class NetworkClient {
       this.debugTreasures = data.treasures;
       for (const listener of this.debugTreasureListeners) {
         listener(data.treasures);
+      }
+    });
+
+    // Listen for initial dug spots (sent on join)
+    this.room.onMessage('treasure/dugSpots', (data: { spots: Array<{ tileX: number; tileY: number }> }) => {
+      console.log(`🕳️ Received ${data.spots.length} existing dug spots`);
+      for (const spot of data.spots) {
+        const key = `${spot.tileX},${spot.tileY}`;
+        this.dugSpots.add(key);
+        for (const listener of this.dugSpotListeners) {
+          listener(spot);
+        }
+      }
+    });
+
+    // Listen for new dug spots (broadcast when someone digs)
+    this.room.onMessage('treasure/newDugSpot', (data: { tileX: number; tileY: number }) => {
+      const key = `${data.tileX},${data.tileY}`;
+      if (!this.dugSpots.has(key)) {
+        this.dugSpots.add(key);
+        for (const listener of this.dugSpotListeners) {
+          listener(data);
+        }
       }
     });
 
@@ -428,6 +455,32 @@ export class NetworkClient {
     return () => {
       const index = this.debugTreasureListeners.indexOf(listener);
       if (index !== -1) this.debugTreasureListeners.splice(index, 1);
+    };
+  }
+
+  /**
+   * Gets all dug spots as an array
+   */
+  getDugSpots(): Array<{ tileX: number; tileY: number }> {
+    return Array.from(this.dugSpots).map(key => {
+      const [x, y] = key.split(',').map(Number);
+      return { tileX: x, tileY: y };
+    });
+  }
+
+  /**
+   * Subscribe to new dug spot events
+   */
+  onDugSpot(listener: (spot: { tileX: number; tileY: number }) => void): () => void {
+    this.dugSpotListeners.push(listener);
+    // Notify immediately for existing spots
+    for (const key of this.dugSpots) {
+      const [x, y] = key.split(',').map(Number);
+      listener({ tileX: x, tileY: y });
+    }
+    return () => {
+      const index = this.dugSpotListeners.indexOf(listener);
+      if (index !== -1) this.dugSpotListeners.splice(index, 1);
     };
   }
 }

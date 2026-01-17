@@ -113,6 +113,9 @@ export class ShipRoom extends Room<RoomState> {
   /** Active dig states by session ID (server-only) */
   private playerDigStates: Map<string, DigState> = new Map();
 
+  /** Set of dug tile coordinates as "x,y" strings */
+  private dugSpots: Set<string> = new Set();
+
   /** Default spawn position (center of a 10x10 tilemap) */
   private readonly spawnX = 5 * TILE_SIZE + TILE_SIZE / 2;
   private readonly spawnY = 5 * TILE_SIZE + TILE_SIZE / 2;
@@ -200,6 +203,15 @@ export class ShipRoom extends Room<RoomState> {
         });
       });
       client.send('debug/treasures', { treasures: debugTreasures });
+    }
+
+    // Send existing dug spots to new player
+    if (this.dugSpots.size > 0) {
+      const dugSpotsArray = Array.from(this.dugSpots).map(key => {
+        const [x, y] = key.split(',').map(Number);
+        return { tileX: x, tileY: y };
+      });
+      client.send('treasure/dugSpots', { spots: dugSpotsArray });
     }
 
     console.log(`👤 Player ${client.sessionId} joined`);
@@ -795,6 +807,13 @@ export class ShipRoom extends Room<RoomState> {
         success: false,
       });
       console.log(`⛏️ Player ${client.sessionId} finished digging at (${tileX}, ${tileY}) - no treasure`);
+    }
+
+    // Track this spot as dug and broadcast to all clients
+    const spotKey = `${tileX},${tileY}`;
+    if (!this.dugSpots.has(spotKey)) {
+      this.dugSpots.add(spotKey);
+      this.broadcast('treasure/newDugSpot', { tileX, tileY });
     }
   }
 }
