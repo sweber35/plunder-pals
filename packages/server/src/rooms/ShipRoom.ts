@@ -5,8 +5,9 @@ import { POIOccupancy } from '../state/POIOccupancy.js';
 import { CollisionSystem } from '../sim/collision.js';
 import { stepPlayer } from '../sim/playerSim.js';
 import { stepShip, type RowingPower } from '../sim/shipSim.js';
-import type { Vec2, TilemapData } from '@plunder-pals/shared';
-import { SERVER_TICK_HZ, TILE_SIZE } from '@plunder-pals/shared';
+import { resolveShipTerrainCollision } from '../sim/shipTerrainCollision.js';
+import type { Vec2, TilemapData, WorldTerrainData } from '@plunder-pals/shared';
+import { SERVER_TICK_HZ, TILE_SIZE, SHIP_COLLISION_RADIUS, WORLD_TILE_SIZE, worldTerrain } from '@plunder-pals/shared';
 
 // Hardcoded ship deck tilemap (same as client)
 const shipDeckTilemap: TilemapData = {
@@ -55,6 +56,9 @@ export class ShipRoom extends Room<RoomState> {
   /** Collision system for player movement */
   private collisionSystem: CollisionSystem;
 
+  /** World terrain data for ship collision */
+  private worldTerrain: WorldTerrainData;
+
   /** Default spawn position (center of a 10x10 tilemap) */
   private readonly spawnX = 5 * TILE_SIZE + TILE_SIZE / 2;
   private readonly spawnY = 5 * TILE_SIZE + TILE_SIZE / 2;
@@ -62,6 +66,7 @@ export class ShipRoom extends Room<RoomState> {
   constructor() {
     super();
     this.collisionSystem = new CollisionSystem(shipDeckTilemap);
+    this.worldTerrain = worldTerrain;
   }
 
   onCreate(_options: unknown): void {
@@ -199,6 +204,23 @@ export class ShipRoom extends Room<RoomState> {
 
     // Update ship simulation with accumulated rowing power
     this.rowingPower = stepShip(this.state.ship, this.rowingPower, dt);
+    
+    // Apply terrain collision to ship
+    const collisionResult = resolveShipTerrainCollision(
+      this.state.ship.x,
+      this.state.ship.y,
+      this.state.ship.vx,
+      this.state.ship.vy,
+      SHIP_COLLISION_RADIUS,
+      this.worldTerrain,
+      WORLD_TILE_SIZE
+    );
+    
+    // Apply resolved position and velocity
+    this.state.ship.x = collisionResult.resolvedX;
+    this.state.ship.y = collisionResult.resolvedY;
+    this.state.ship.vx = collisionResult.resolvedVx;
+    this.state.ship.vy = collisionResult.resolvedVy;
     
     // Broadcast ship state via custom message (workaround for nested schema sync issue)
     this.broadcast('ship/state', {

@@ -7,6 +7,10 @@ export const TILE_SIZE = 32;
 export const PLAYER_SPEED = 150; // world units per second
 export const PLAYER_RADIUS = 12;
 
+// World terrain
+export const WORLD_TILE_SIZE = 32; // Same as deck TILE_SIZE
+export const SHIP_COLLISION_RADIUS = 40; // Ship collision circle radius
+
 // Network reconciliation
 export const SNAP_THRESHOLD = 32; // world units
 export const INTERP_DELAY_MS = 100;

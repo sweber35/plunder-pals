@@ -2,8 +2,9 @@ import { Container, Graphics, Text } from 'pixi.js';
 import type { IScene } from '../game/SceneManager';
 import type { GameContext } from '../game/GameContext';
 import { RowingGesture } from '../input/RowingGesture';
-import { INTERP_DELAY_MS } from '@plunder-pals/shared';
+import { INTERP_DELAY_MS, worldTerrain } from '@plunder-pals/shared';
 import { OceanRenderer } from '../world/OceanRenderer';
+import { WorldTerrainRenderer } from '../world/WorldTerrainRenderer';
 import { applyWorldCamera, type ShipPose } from '../world/ShipCamera';
 
 /**
@@ -26,6 +27,7 @@ export class HelmScene implements IScene {
 
   // Rendering
   private oceanRenderer: OceanRenderer | null = null;
+  private terrainRenderer: WorldTerrainRenderer | null = null;
   private shipSprite: Graphics | null = null;
   private label: Text | null = null;
   private coordsLabel: Text | null = null;
@@ -58,6 +60,10 @@ export class HelmScene implements IScene {
     // Create ocean background with grid using OceanRenderer
     this.oceanRenderer = new OceanRenderer();
     this.worldContainer.addChild(this.oceanRenderer.container);
+
+    // Create terrain renderer (islands/landmasses) - added after ocean so terrain renders on top
+    this.terrainRenderer = new WorldTerrainRenderer(worldTerrain);
+    this.worldContainer.addChild(this.terrainRenderer.container);
 
     // Create ship sprite (added to main container - stays fixed at screen center)
     this.createShipSprite();
@@ -199,6 +205,10 @@ export class HelmScene implements IScene {
     if (this.oceanRenderer) {
       this.oceanRenderer.destroy();
       this.oceanRenderer = null;
+    }
+    if (this.terrainRenderer) {
+      this.terrainRenderer.destroy();
+      this.terrainRenderer = null;
     }
     if (this.shipSprite) {
       this.shipSprite.destroy();

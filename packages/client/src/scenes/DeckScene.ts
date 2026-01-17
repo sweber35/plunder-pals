@@ -9,8 +9,9 @@ import { FloatingJoystick, type ActivationZone } from '../input/FloatingJoystick
 import { POIProximityDetector } from '../input/POIProximityDetector';
 import { InterpolationBuffer } from '../net/InterpolationBuffer';
 import type { WorldData, Vec2, POI } from '@plunder-pals/shared';
-import { PLAYER_SPEED, PLAYER_RADIUS, TILE_SIZE, SNAP_THRESHOLD, INTERP_DELAY_MS } from '@plunder-pals/shared';
+import { PLAYER_SPEED, PLAYER_RADIUS, TILE_SIZE, SNAP_THRESHOLD, INTERP_DELAY_MS, worldTerrain } from '@plunder-pals/shared';
 import { OceanRenderer } from '../world/OceanRenderer';
+import { WorldTerrainRenderer } from '../world/WorldTerrainRenderer';
 import { applyWorldCamera, type ShipPose } from '../world/ShipCamera';
 
 // Import the hardcoded ship deck data
@@ -57,6 +58,7 @@ export class DeckScene implements IScene {
   private worldLayer: Container | null = null;
   private deckLayer: Container | null = null;
   private oceanRenderer: OceanRenderer | null = null;
+  private terrainRenderer: WorldTerrainRenderer | null = null;
 
   // Camera pan offset (smoothed)
   private panPx: Vec2 = { x: 0, y: 0 };
@@ -120,6 +122,10 @@ export class DeckScene implements IScene {
     // Create ocean renderer and add to world layer
     this.oceanRenderer = new OceanRenderer();
     this.worldLayer.addChild(this.oceanRenderer.container);
+
+    // Create terrain renderer (islands/landmasses) - added after ocean so terrain renders on top
+    this.terrainRenderer = new WorldTerrainRenderer(worldTerrain);
+    this.worldLayer.addChild(this.terrainRenderer.container);
 
     // Create deck layer (front) - shows tilemap, players, POIs
     // Does NOT rotate (player rotates with ship)
@@ -483,6 +489,12 @@ export class DeckScene implements IScene {
     if (this.oceanRenderer) {
       this.oceanRenderer.destroy();
       this.oceanRenderer = null;
+    }
+
+    // Clean up terrain renderer
+    if (this.terrainRenderer) {
+      this.terrainRenderer.destroy();
+      this.terrainRenderer = null;
     }
 
     // Clean up deck layer

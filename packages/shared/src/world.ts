@@ -28,3 +28,32 @@ export type WorldData = {
   tilemap: TilemapData;
   pois: POI[];
 };
+
+// World terrain tile types
+export const TERRAIN_WATER = 0;
+export const TERRAIN_SAND = 1;
+
+/**
+ * World terrain data structure.
+ * Represents terrain in world space that ships navigate around.
+ */
+export interface WorldTerrainData {
+  /** Width in tiles */
+  width: number;
+  /** Height in tiles */
+  height: number;
+  /** World-space X offset of tile (0,0) */
+  originX: number;
+  /** World-space Y offset of tile (0,0) */
+  originY: number;
+  /** Tile array: 0 = water, 1 = sand */
+  tiles: number[];
+}
+
+/**
+ * Validates that terrain data is structurally correct.
+ * @returns true if valid, false otherwise
+ */
+export function isValidTerrainData(terrain: WorldTerrainData): boolean {
+  return terrain.tiles.length === terrain.width * terrain.height;
+}
