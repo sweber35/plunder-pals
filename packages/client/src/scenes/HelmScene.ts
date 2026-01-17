@@ -2,10 +2,21 @@ import { Container, Graphics, Text } from 'pixi.js';
 import type { IScene } from '../game/SceneManager';
 import type { GameContext } from '../game/GameContext';
 import { RowingGesture } from '../input/RowingGesture';
-import { INTERP_DELAY_MS, worldTerrain } from '@plunder-pals/shared';
+import { INTERP_DELAY_MS, PLAYER_RADIUS, worldTerrain } from '@plunder-pals/shared';
+import type { WorldData } from '@plunder-pals/shared';
 import { OceanRenderer } from '../world/OceanRenderer';
 import { WorldTerrainRenderer } from '../world/WorldTerrainRenderer';
+import { TilemapRenderer } from '../world/TilemapRenderer';
+import { POIRenderer } from '../world/POIRenderer';
+import { InterpolationBuffer } from '../net/InterpolationBuffer';
 import { applyWorldCamera, type ShipPose } from '../world/ShipCamera';
+
+// Import ship deck data
+import shipDeckData from '../assets/shipDeck.json';
+
+// Ship deck origin (center of 320x320 deck)
+const SHIP_ORIGIN_X = 160;
+const SHIP_ORIGIN_Y = 160;
 
 /**
  * Ship state snapshot for interpolation
@@ -28,7 +39,11 @@ export class HelmScene implements IScene {
   // Rendering
   private oceanRenderer: OceanRenderer | null = null;
   private terrainRenderer: WorldTerrainRenderer | null = null;
-  private shipSprite: Graphics | null = null;
+  private tilemapRenderer: TilemapRenderer | null = null;
+  private poiRenderer: POIRenderer | null = null;
+  private shipContainer: Container | null = null;
+  private playersContainer: Container | null = null;
+  private remotePlayerSprites: Map<string, Graphics> = new Map();
   private label: Text | null = null;
   private coordsLabel: Text | null = null;
   private rowingLabel: Text | null = null;
@@ -50,6 +65,9 @@ export class HelmScene implements IScene {
 
   // Cleanup function for ship state subscription
   private unsubscribeShipState: (() => void) | null = null;
+  
+  // Cleanup function for players state subscription
+  private unsubscribePlayersState: (() => void) | null = null;
 
   enter(ctx: GameContext, _params?: unknown): void {
     // Create world container for camera transformations
@@ -65,8 +83,27 @@ export class HelmScene implements IScene {
     this.terrainRenderer = new WorldTerrainRenderer(worldTerrain);
     this.worldContainer.addChild(this.terrainRenderer.container);
 
-    // Create ship sprite (added to main container - stays fixed at screen center)
-    this.createShipSprite();
+    // Create ship container (holds deck tilemap and POIs, stays fixed at screen center)
+    this.shipContainer = new Container();
+    this.container.addChild(this.shipContainer);
+
+    // Load world data and create ship deck renderers
+    const worldData: WorldData = shipDeckData as WorldData;
+    
+    // Create tilemap renderer for ship deck
+    this.tilemapRenderer = new TilemapRenderer(worldData.tilemap);
+    this.shipContainer.addChild(this.tilemapRenderer.getContainer());
+
+    // Create POI renderer with simplified icons for helm view
+    this.poiRenderer = new POIRenderer(worldData.pois);
+    this.shipContainer.addChild(this.poiRenderer.getContainer());
+
+    // Create players container for remote players (added after POIs so players render on top)
+    this.playersContainer = new Container();
+    this.shipContainer.addChild(this.playersContainer);
+
+    // Set pivot to center of deck so it rotates around its center
+    this.shipContainer.pivot.set(SHIP_ORIGIN_X, SHIP_ORIGIN_Y);
 
     // Add UI elements (added to main container, not affected by camera)
     this.label = new Text({
@@ -130,40 +167,6 @@ export class HelmScene implements IScene {
   }
 
   /**
-   * Creates the ship sprite - fixed at screen center, always pointing up
-   */
-  private createShipSprite(): void {
-    this.shipSprite = new Graphics();
-    
-    // Draw hull - brown triangle pointing up
-    this.shipSprite.poly([
-      { x: 0, y: -60 },
-      { x: 35, y: 50 },
-      { x: -35, y: 50 },
-    ]);
-    this.shipSprite.fill({ color: 0x8B4513 });
-    
-    // Draw deck - tan rectangle
-    this.shipSprite.rect(-15, -25, 30, 55);
-    this.shipSprite.fill({ color: 0xDEB887 });
-    
-    // Draw mast - dark brown rectangle
-    this.shipSprite.rect(-3, -45, 6, 75);
-    this.shipSprite.fill({ color: 0x4A3520 });
-    
-    // Draw sail - white triangle
-    this.shipSprite.poly([
-      { x: 5, y: -40 },
-      { x: 30, y: 0 },
-      { x: 5, y: 20 },
-    ]);
-    this.shipSprite.fill({ color: 0xFFFFFF });
-
-    // Ship is added to main container (not worldContainer) so it stays fixed
-    this.container.addChild(this.shipSprite);
-  }
-
-  /**
    * Updates the debug zone overlay to match current screen size
    */
   private updateDebugZoneOverlay(ctx: GameContext): void {
@@ -192,11 +195,16 @@ export class HelmScene implements IScene {
     // Note: We can't easily add text to Graphics, so just use the borders
   }
 
-  exit(_ctx: GameContext): void {
+  exit(ctx: GameContext): void {
     // Unsubscribe from ship state updates
     if (this.unsubscribeShipState) {
       this.unsubscribeShipState();
       this.unsubscribeShipState = null;
+    }
+    // Unsubscribe from players state updates
+    if (this.unsubscribePlayersState) {
+      this.unsubscribePlayersState();
+      this.unsubscribePlayersState = null;
     }
     if (this.rowingGesture) {
       this.rowingGesture.destroy();
@@ -210,9 +218,26 @@ export class HelmScene implements IScene {
       this.terrainRenderer.destroy();
       this.terrainRenderer = null;
     }
-    if (this.shipSprite) {
-      this.shipSprite.destroy();
-      this.shipSprite = null;
+    if (this.tilemapRenderer) {
+      this.tilemapRenderer.destroy();
+      this.tilemapRenderer = null;
+    }
+    if (this.poiRenderer) {
+      this.poiRenderer.destroy();
+      this.poiRenderer = null;
+    }
+    // Clean up remote player sprites
+    this.remotePlayerSprites.forEach((sprite) => sprite.destroy());
+    this.remotePlayerSprites.clear();
+    if (this.playersContainer) {
+      this.playersContainer.destroy();
+      this.playersContainer = null;
+    }
+    // Clear interpolation buffers for remote players
+    ctx.interpolationBuffers.clear();
+    if (this.shipContainer) {
+      this.shipContainer.destroy();
+      this.shipContainer = null;
     }
     if (this.worldContainer) {
       this.worldContainer.destroy();
@@ -235,6 +260,9 @@ export class HelmScene implements IScene {
 
     // Update ship interpolation from network
     this.updateShipInterpolation();
+
+    // Update remote players
+    this.updateRemotePlayers(ctx);
 
     // Update camera to follow ship (world rotates around ship)
     this.updateCamera(ctx);
@@ -265,11 +293,12 @@ export class HelmScene implements IScene {
     const screenCenterX = ctx.app.screen.width / 2;
     const screenCenterY = ctx.app.screen.height / 2;
 
-    // Position ship sprite at screen center and apply zoom
-    if (this.shipSprite) {
-      this.shipSprite.x = screenCenterX;
-      this.shipSprite.y = screenCenterY;
-      this.shipSprite.scale.set(this.zoomScale);
+    // Position ship container at screen center and apply zoom
+    if (this.shipContainer) {
+      this.shipContainer.x = screenCenterX;
+      this.shipContainer.y = screenCenterY;
+      this.shipContainer.scale.set(this.zoomScale);
+      // Ship container doesn't rotate - it always points up
     }
 
     // Apply ship-centric camera transform using shared helper
@@ -309,7 +338,12 @@ export class HelmScene implements IScene {
       }
     });
     
-    console.log('HelmScene: Subscribed to ship state updates');
+    // Subscribe to players state updates for remote player rendering
+    this.unsubscribePlayersState = ctx.netClient.onPlayersState((players) => {
+      this.processPlayersFromMessage(ctx, players);
+    });
+    
+    console.log('HelmScene: Subscribed to ship and players state updates');
   }
 
   private pushShipSnapshot(x: number, y: number, heading: number): void {
@@ -416,6 +450,112 @@ export class HelmScene implements IScene {
       // Reset after sending so next stroke can accumulate
       this.rowingGesture.reset();
     }
+  }
+
+  /**
+   * Process players from network message - renders remote players only (excludes local player)
+   */
+  private processPlayersFromMessage(ctx: GameContext, players: Array<{ id: string; x: number; y: number; heading: number; mode: string }>): void {
+    const currentPlayerIds = new Set<string>();
+    
+    for (const player of players) {
+      currentPlayerIds.add(player.id);
+      
+      // Skip local player - we don't render ourselves in helm view
+      if (player.id === ctx.localPlayerId) {
+        continue;
+      }
+      
+      // Handle remote player
+      if (!this.remotePlayerSprites.has(player.id)) {
+        // Create sprite for new remote player
+        console.log(`HelmScene: Creating sprite for remote player ${player.id} at (${player.x}, ${player.y})`);
+        this.createRemotePlayerSprite(player.id);
+        
+        // Create interpolation buffer
+        const buffer = new InterpolationBuffer();
+        buffer.push(player.x, player.y, Date.now());
+        ctx.interpolationBuffers.set(player.id, buffer);
+      } else {
+        // Update existing remote player's interpolation buffer
+        const buf = ctx.interpolationBuffers.get(player.id);
+        if (buf) {
+          buf.push(player.x, player.y, Date.now());
+        }
+      }
+      
+      // Update remote player rotation directly (no interpolation needed for heading)
+      const sprite = this.remotePlayerSprites.get(player.id);
+      if (sprite) {
+        sprite.rotation = player.heading;
+      }
+    }
+    
+    // Remove sprites for players no longer in state
+    this.remotePlayerSprites.forEach((_, sessionId) => {
+      if (!currentPlayerIds.has(sessionId)) {
+        console.log(`HelmScene: Removing sprite for player ${sessionId}`);
+        this.removeRemotePlayerSprite(sessionId);
+        ctx.interpolationBuffers.delete(sessionId);
+      }
+    });
+  }
+
+  /**
+   * Creates a sprite for a remote player (orange circle)
+   */
+  private createRemotePlayerSprite(playerId: string): void {
+    if (this.remotePlayerSprites.has(playerId) || !this.playersContainer) return;
+
+    const sprite = new Graphics();
+    
+    // Draw remote player circle (orange for remote players)
+    sprite.circle(0, 0, PLAYER_RADIUS);
+    sprite.fill({ color: 0xFF6600 }); // Orange for remote players
+    sprite.stroke({ color: 0xCC4400, width: 2 });
+
+    // Draw direction indicator (small triangle pointing up)
+    sprite.poly([
+      { x: 0, y: -PLAYER_RADIUS - 4 },
+      { x: -4, y: -PLAYER_RADIUS + 2 },
+      { x: 4, y: -PLAYER_RADIUS + 2 },
+    ]);
+    sprite.fill({ color: 0xFF6600 });
+
+    this.playersContainer.addChild(sprite);
+    this.remotePlayerSprites.set(playerId, sprite);
+  }
+
+  /**
+   * Removes a remote player sprite
+   */
+  private removeRemotePlayerSprite(playerId: string): void {
+    const sprite = this.remotePlayerSprites.get(playerId);
+    if (sprite) {
+      sprite.destroy();
+      this.remotePlayerSprites.delete(playerId);
+    }
+  }
+
+  /**
+   * Updates remote player positions from interpolation buffers
+   */
+  private updateRemotePlayers(ctx: GameContext): void {
+    const renderTime = InterpolationBuffer.getRenderTime(Date.now());
+
+    ctx.interpolationBuffers.forEach((buffer, playerId) => {
+      // Skip local player
+      if (playerId === ctx.localPlayerId) return;
+      
+      const sprite = this.remotePlayerSprites.get(playerId);
+      if (!sprite) return;
+
+      const pos = buffer.getInterpolatedPosition(renderTime);
+      if (pos) {
+        sprite.x = pos.x;
+        sprite.y = pos.y;
+      }
+    });
   }
 
   getRowingGesture(): RowingGesture | null {
