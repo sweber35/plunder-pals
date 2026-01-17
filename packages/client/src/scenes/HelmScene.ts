@@ -114,7 +114,7 @@ export class HelmScene implements IScene {
     this.setupNetworkListeners(ctx);
 
     // Create debug zone overlay (shows touch input zones)
-    // this.createDebugZoneOverlay(ctx);
+    // Uncomment to enable: this.debugZoneOverlay = new Graphics(); this.container.addChild(this.debugZoneOverlay);
 
     // Initial camera update
     this.updateCamera(ctx);
@@ -188,15 +188,6 @@ export class HelmScene implements IScene {
 
     // Ship is added to main container (not worldContainer) so it stays fixed
     this.container.addChild(this.shipSprite);
-  }
-
-  /**
-   * Creates debug overlay showing touch input zones
-   */
-  private createDebugZoneOverlay(ctx: GameContext): void {
-    this.debugZoneOverlay = new Graphics();
-    this.container.addChild(this.debugZoneOverlay);
-    this.updateDebugZoneOverlay(ctx);
   }
 
   /**

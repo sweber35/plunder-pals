@@ -1,6 +1,7 @@
 import { Schema, type, MapSchema } from '@colyseus/schema';
 import { PlayerState } from './PlayerState.js';
 import { ShipState } from './ShipState.js';
+import { POIOccupancy } from './POIOccupancy.js';
 
 /**
  * RoomState is the root state schema for the ShipRoom.
@@ -12,6 +13,9 @@ export class RoomState extends Schema {
 
   /** The shared ship state */
   @type(ShipState) ship = new ShipState();
+
+  /** POI occupancy states, keyed by POI ID */
+  @type({ map: POIOccupancy }) poiOccupancy = new MapSchema<POIOccupancy>();
 
   /** World identifier (for future multi-world support) */
   @type('string') worldId: string = 'default';

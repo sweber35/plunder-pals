@@ -13,6 +13,14 @@ export type POI = {
   x: number;
   y: number;
   radius: number;
+  interactionRange?: number; // Optional, defaults to radius + 32
+};
+
+// POI kind to action text mapping
+export const POI_ACTION_TEXT: Record<POI['kind'], string> = {
+  wheel: 'Steer Ship',
+  cannon: 'Man Cannon',
+  other: 'Interact',
 };
 
 // Complete world data

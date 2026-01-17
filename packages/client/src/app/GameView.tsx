@@ -1,15 +1,26 @@
 import { useRef, useEffect } from 'react';
 import { createGame, destroyGame } from '../game/createGame';
 import type { GameContext } from '../game/GameContext';
+import type { POI } from '@plunder-pals/shared';
+import { DeckScene } from '../scenes/DeckScene';
 
 interface GameViewProps {
   currentScene: 'deck' | 'helm';
-  onSceneSwitch: () => void;
+  onSceneChange?: (scene: 'deck' | 'helm') => void;
+  onNearestPOIChange?: (poi: POI | null, occupied: boolean) => void;
+  gameContextRef?: React.MutableRefObject<GameContext | null>;
 }
 
-export function GameView({ currentScene }: GameViewProps) {
+export function GameView({ currentScene, onSceneChange, onNearestPOIChange, gameContextRef: externalContextRef }: GameViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const gameContextRef = useRef<GameContext | null>(null);
+  const internalContextRef = useRef<GameContext | null>(null);
+  const gameContextRef = externalContextRef || internalContextRef;
+  const onNearestPOIChangeRef = useRef(onNearestPOIChange);
+  
+  // Keep the ref updated
+  useEffect(() => {
+    onNearestPOIChangeRef.current = onNearestPOIChange;
+  }, [onNearestPOIChange]);
 
   // Initialize Pixi application on mount
   useEffect(() => {
@@ -23,6 +34,31 @@ export function GameView({ currentScene }: GameViewProps) {
       const ctx = await createGame(containerRef.current);
       if (mounted) {
         gameContextRef.current = ctx;
+        
+        // Set up scene change listener
+        if (onSceneChange) {
+          ctx.sceneManager.onSceneChange((sceneName) => {
+            onSceneChange(sceneName as 'deck' | 'helm');
+          });
+        }
+        
+        // Set up POI callback on the deck scene
+        const setupPOICallback = () => {
+          const deckScene = ctx.sceneManager.getScene('deck') as DeckScene | undefined;
+          if (deckScene && onNearestPOIChangeRef.current) {
+            deckScene.setOnPOIStateChange(onNearestPOIChangeRef.current);
+          }
+        };
+        
+        // Set up immediately
+        setupPOICallback();
+        
+        // Also set up when scene changes to deck
+        ctx.sceneManager.onSceneChange((sceneName) => {
+          if (sceneName === 'deck') {
+            setTimeout(setupPOICallback, 0);
+          }
+        });
       } else {
         await destroyGame(ctx);
       }
@@ -39,7 +75,7 @@ export function GameView({ currentScene }: GameViewProps) {
     };
   }, []);
 
-  // Handle scene changes
+  // Handle scene changes from parent
   useEffect(() => {
     if (gameContextRef.current?.sceneManager) {
       gameContextRef.current.sceneManager.setScene(currentScene);

@@ -61,6 +61,11 @@ export class NetworkClient {
   };
   private shipStateListeners: Array<(state: typeof this.shipState) => void> = [];
 
+  // POI message listeners
+  private poiStatusListeners: Array<(status: { poiId: string; occupied: boolean; occupiedBy: string | null }) => void> = [];
+  private poiGrantedListeners: Array<(poiId: string) => void> = [];
+  private poiDeniedListeners: Array<(poiId: string, reason: string) => void> = [];
+
   /**
    * Connects to the Colyseus server.
    * Derives the server URL from the browser's location.hostname.
@@ -97,6 +102,27 @@ export class NetworkClient {
       // Notify all listeners
       for (const listener of this.shipStateListeners) {
         listener(data);
+      }
+    });
+
+    // Listen for POI status updates
+    this.room.onMessage('server/poi-status', (data: { poiId: string; occupied: boolean; occupiedBy: string | null }) => {
+      for (const listener of this.poiStatusListeners) {
+        listener(data);
+      }
+    });
+
+    // Listen for POI granted
+    this.room.onMessage('server/poi-granted', (data: { poiId: string }) => {
+      for (const listener of this.poiGrantedListeners) {
+        listener(data.poiId);
+      }
+    });
+
+    // Listen for POI denied
+    this.room.onMessage('server/poi-denied', (data: { poiId: string; reason: string }) => {
+      for (const listener of this.poiDeniedListeners) {
+        listener(data.poiId, data.reason);
       }
     });
 
@@ -222,6 +248,57 @@ export class NetworkClient {
       if (index !== -1) {
         this.shipStateListeners.splice(index, 1);
       }
+    };
+  }
+
+  /**
+   * Requests to interact with a POI
+   */
+  sendPOIInteract(poiId: string): void {
+    if (!this.room) return;
+    this.seq++;
+    this.room.send('input/poi-interact', { seq: this.seq, poiId });
+  }
+
+  /**
+   * Releases a POI interaction
+   */
+  sendPOIRelease(poiId: string): void {
+    if (!this.room) return;
+    this.seq++;
+    this.room.send('input/poi-release', { seq: this.seq, poiId });
+  }
+
+  /**
+   * Subscribe to POI status updates
+   */
+  onPOIStatus(listener: (status: { poiId: string; occupied: boolean; occupiedBy: string | null }) => void): () => void {
+    this.poiStatusListeners.push(listener);
+    return () => {
+      const index = this.poiStatusListeners.indexOf(listener);
+      if (index !== -1) this.poiStatusListeners.splice(index, 1);
+    };
+  }
+
+  /**
+   * Subscribe to POI granted events
+   */
+  onPOIGranted(listener: (poiId: string) => void): () => void {
+    this.poiGrantedListeners.push(listener);
+    return () => {
+      const index = this.poiGrantedListeners.indexOf(listener);
+      if (index !== -1) this.poiGrantedListeners.splice(index, 1);
+    };
+  }
+
+  /**
+   * Subscribe to POI denied events
+   */
+  onPOIDenied(listener: (poiId: string, reason: string) => void): () => void {
+    this.poiDeniedListeners.push(listener);
+    return () => {
+      const index = this.poiDeniedListeners.indexOf(listener);
+      if (index !== -1) this.poiDeniedListeners.splice(index, 1);
     };
   }
 }

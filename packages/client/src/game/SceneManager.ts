@@ -41,6 +41,7 @@ export class SceneManager {
   private currentScene: IScene | null = null;
   private gameContext: GameContext | null = null;
   private rootContainer: Container;
+  private sceneChangeListeners: Array<(sceneName: string) => void> = [];
 
   constructor(rootContainer: Container) {
     this.rootContainer = rootContainer;
@@ -93,6 +94,11 @@ export class SceneManager {
     this.currentScene = newScene;
     this.rootContainer.addChild(newScene.container);
     newScene.enter(this.gameContext, params);
+
+    // Notify listeners
+    for (const listener of this.sceneChangeListeners) {
+      listener(name);
+    }
   }
 
   /**
@@ -132,5 +138,20 @@ export class SceneManager {
    */
   getSceneNames(): string[] {
     return Array.from(this.scenes.keys());
+  }
+
+  /**
+   * Subscribe to scene change events.
+   * @param listener - Callback called when scene changes
+   * @returns Unsubscribe function
+   */
+  onSceneChange(listener: (sceneName: string) => void): () => void {
+    this.sceneChangeListeners.push(listener);
+    return () => {
+      const index = this.sceneChangeListeners.indexOf(listener);
+      if (index !== -1) {
+        this.sceneChangeListeners.splice(index, 1);
+      }
+    };
   }
 }

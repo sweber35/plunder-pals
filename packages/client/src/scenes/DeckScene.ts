@@ -3,10 +3,12 @@ import type { IScene } from '../game/SceneManager';
 import type { GameContext } from '../game/GameContext';
 import { TilemapRenderer } from '../world/TilemapRenderer';
 import { POIRenderer } from '../world/POIRenderer';
+import { POIHighlightRenderer } from '../world/POIHighlightRenderer';
 import { CollisionSystem } from '../world/CollisionSystem';
 import { FloatingJoystick, type ActivationZone } from '../input/FloatingJoystick';
+import { POIProximityDetector } from '../input/POIProximityDetector';
 import { InterpolationBuffer } from '../net/InterpolationBuffer';
-import type { WorldData, Vec2 } from '@plunder-pals/shared';
+import type { WorldData, Vec2, POI } from '@plunder-pals/shared';
 import { PLAYER_SPEED, PLAYER_RADIUS, TILE_SIZE, SNAP_THRESHOLD } from '@plunder-pals/shared';
 
 // Import the hardcoded ship deck data
@@ -51,6 +53,20 @@ export class DeckScene implements IScene {
   // Server reconciliation
   private serverPositionTarget: Vec2 | null = null;
 
+  // POI interaction system
+  private poiProximity: POIProximityDetector | null = null;
+  private poiHighlight: POIHighlightRenderer | null = null;
+  private currentNearestPOI: POI | null = null;
+  private occupiedPOIs: Set<string> = new Set();
+  private unsubscribePOIStatus: (() => void) | null = null;
+  private unsubscribePOIGranted: (() => void) | null = null;
+
+  // Callback for POI state changes (for App UI)
+  private onPOIStateChange: ((poi: POI | null, occupied: boolean) => void) | null = null;
+
+  // Store position when leaving scene (for restoration when returning)
+  private static savedPlayerPosition: Vec2 | null = null;
+
   enter(ctx: GameContext, _params?: unknown): void {
     // Load world data from hardcoded JSON
     const worldData: WorldData = shipDeckData as WorldData;
@@ -73,6 +89,13 @@ export class DeckScene implements IScene {
     // Create collision system
     this.collisionSystem = new CollisionSystem(worldData.tilemap);
 
+    // Initialize POI proximity detector
+    this.poiProximity = new POIProximityDetector(worldData.pois);
+
+    // Initialize POI highlight renderer
+    this.poiHighlight = new POIHighlightRenderer();
+    this.worldContainer.addChild(this.poiHighlight.getGraphics());
+
     // Create players container (for remote players)
     this.playersContainer = new Container();
     this.worldContainer.addChild(this.playersContainer);
@@ -82,8 +105,8 @@ export class DeckScene implements IScene {
     this.drawPlayerSprite();
     this.worldContainer.addChild(this.localPlayerSprite);
 
-    // Initialize player position at center of the deck
-    this.initializePlayerPosition(worldData);
+    // Initialize player position - use server position if player already exists, otherwise center
+    this.initializePlayerPosition(ctx, worldData);
 
     // Create joystick with activation zone in bottom-left region
     this.setupJoystick(ctx);
@@ -129,8 +152,54 @@ export class DeckScene implements IScene {
     const room = ctx.netClient?.getRoom();
     if (!room) return;
 
-    // Listen for player state changes
+    console.log(`📍 setupNetworkListeners: Starting, checking existing players...`);
+
+    // First, handle any players that already exist in the room state
+    // This is important when returning to the deck scene from another scene
+    let existingPlayerCount = 0;
+    room.state.players.forEach((player, sessionId) => {
+      existingPlayerCount++;
+      console.log(`📍 setupNetworkListeners: Found existing player ${sessionId} at (${player.x}, ${player.y})`);
+      if (sessionId === ctx.localPlayerId) {
+        // Initialize local player position from existing server state
+        this.localPlayerPosition = { x: player.x, y: player.y };
+        if (this.localPlayerSprite) {
+          this.localPlayerSprite.x = player.x;
+          this.localPlayerSprite.y = player.y;
+        }
+        console.log(`📍 setupNetworkListeners: Restored local player position: (${player.x}, ${player.y})`);
+        
+        // Listen for local player position changes (for reconciliation)
+        if (player.onChange) {
+          player.onChange(() => {
+            this.handleServerPositionUpdate({ x: player.x, y: player.y });
+          });
+        }
+      } else {
+        // Create interpolation buffer for existing remote player
+        const buffer = new InterpolationBuffer();
+        buffer.push(player.x, player.y, Date.now());
+        ctx.interpolationBuffers.set(sessionId, buffer);
+
+        // Create sprite for remote player
+        this.createRemotePlayerSprite(sessionId);
+
+        // Listen for position changes
+        if (player.onChange) {
+          player.onChange(() => {
+            const buf = ctx.interpolationBuffers.get(sessionId);
+            if (buf) {
+              buf.push(player.x, player.y, Date.now());
+            }
+          });
+        }
+      }
+    });
+    console.log(`📍 setupNetworkListeners: Found ${existingPlayerCount} existing players`);
+
+    // Listen for NEW player state changes (players joining after we set up listeners)
     room.state.players.onAdd((player, sessionId) => {
+      console.log(`📍 onAdd: Player ${sessionId} added at (${player.x}, ${player.y})`);
       // Skip local player
       if (sessionId === ctx.localPlayerId) {
         // Initialize local player position from server
@@ -139,6 +208,7 @@ export class DeckScene implements IScene {
           this.localPlayerSprite.x = player.x;
           this.localPlayerSprite.y = player.y;
         }
+        console.log(`📍 onAdd: Set local player position to (${player.x}, ${player.y})`);
         
         // Listen for local player position changes (for reconciliation)
         if (player.onChange) {
@@ -175,9 +245,59 @@ export class DeckScene implements IScene {
       // Remove sprite
       this.removeRemotePlayerSprite(sessionId);
     });
+
+    // Set up POI network listeners
+    this.setupPOIListeners(ctx);
+  }
+
+  /**
+   * Sets up listeners for POI status changes
+   */
+  private setupPOIListeners(ctx: GameContext): void {
+    if (!ctx.netClient) return;
+
+    // Listen for POI status changes
+    this.unsubscribePOIStatus = ctx.netClient.onPOIStatus((status) => {
+      if (status.occupied) {
+        this.occupiedPOIs.add(status.poiId);
+      } else {
+        this.occupiedPOIs.delete(status.poiId);
+      }
+      this.poiProximity?.setOccupiedPOIs(this.occupiedPOIs);
+      
+      // Update highlight if this affects the current nearest POI
+      if (this.currentNearestPOI?.id === status.poiId) {
+        this.poiHighlight?.setHighlightedPOI(this.currentNearestPOI, status.occupied);
+        this.notifyPOIStateChange();
+      }
+    });
+
+    // Listen for POI granted (transition to helm)
+    this.unsubscribePOIGranted = ctx.netClient.onPOIGranted((poiId) => {
+      if (poiId === 'wheel') {
+        ctx.sceneManager.setScene('helm');
+      }
+    });
   }
 
   exit(ctx: GameContext): void {
+    // Save player position before exiting (for restoration when returning)
+    DeckScene.savedPlayerPosition = { ...this.localPlayerPosition };
+    console.log(`📍 exit: Saved player position: (${this.localPlayerPosition.x}, ${this.localPlayerPosition.y})`);
+
+    // Clean up POI listeners
+    this.unsubscribePOIStatus?.();
+    this.unsubscribePOIGranted?.();
+    this.unsubscribePOIStatus = null;
+    this.unsubscribePOIGranted = null;
+
+    // Clean up POI systems
+    this.poiHighlight?.destroy();
+    this.poiHighlight = null;
+    this.poiProximity = null;
+    this.currentNearestPOI = null;
+    this.occupiedPOIs.clear();
+
     // Clean up joystick
     if (this.joystick) {
       this.joystick.destroy();
@@ -253,6 +373,12 @@ export class DeckScene implements IScene {
     // Update remote players
     this.updateRemotePlayers(ctx);
 
+    // Update POI proximity detection
+    this.updatePOIProximity(ctx);
+
+    // Update POI highlight animation
+    this.poiHighlight?.update(dt);
+
     // Update camera to follow player
     this.updateCamera(ctx);
 
@@ -268,6 +394,35 @@ export class DeckScene implements IScene {
     // Update network client (for rate-limited sending)
     if (ctx.netClient) {
       ctx.netClient.update(dt * 1000); // Convert to ms
+    }
+  }
+
+  /**
+   * Updates POI proximity detection and highlight
+   */
+  private updatePOIProximity(_ctx: GameContext): void {
+    if (!this.poiProximity) return;
+
+    const state = this.poiProximity.detect(this.localPlayerPosition);
+
+    // Check if nearest POI changed
+    if (state.nearestPOI?.id !== this.currentNearestPOI?.id) {
+      this.currentNearestPOI = state.nearestPOI;
+      const isOccupied = state.nearestPOI ? this.occupiedPOIs.has(state.nearestPOI.id) : false;
+      this.poiHighlight?.setHighlightedPOI(state.nearestPOI, isOccupied);
+      console.log(`🎯 POI changed: ${state.nearestPOI?.id ?? 'none'}, occupied: ${isOccupied}`);
+      this.notifyPOIStateChange();
+    }
+  }
+
+  /**
+   * Notifies listeners of POI state changes
+   */
+  private notifyPOIStateChange(): void {
+    if (this.onPOIStateChange) {
+      const isOccupied = this.currentNearestPOI ? this.occupiedPOIs.has(this.currentNearestPOI.id) : false;
+      console.log(`🎯 Notifying POI state: ${this.currentNearestPOI?.id ?? 'none'}, occupied: ${isOccupied}`);
+      this.onPOIStateChange(this.currentNearestPOI, isOccupied);
     }
   }
 
@@ -551,10 +706,31 @@ export class DeckScene implements IScene {
   }
 
   /**
-   * Initializes player position at a valid spawn point on the deck
+   * Initializes player position - uses saved position if returning, otherwise spawns at center
    */
-  private initializePlayerPosition(worldData: WorldData): void {
-    // Find center of the deck (middle of tilemap)
+  private initializePlayerPosition(ctx: GameContext, worldData: WorldData): void {
+    const localPlayerId = ctx.localPlayerId;
+    
+    console.log(`📍 initializePlayerPosition: localPlayerId=${localPlayerId}, savedPosition=${DeckScene.savedPlayerPosition ? `(${DeckScene.savedPlayerPosition.x}, ${DeckScene.savedPlayerPosition.y})` : 'null'}`);
+    
+    // Check if we have a saved position (returning from another scene)
+    if (DeckScene.savedPlayerPosition) {
+      this.localPlayerPosition = { ...DeckScene.savedPlayerPosition };
+      console.log(`📍 Restored player position from saved: (${this.localPlayerPosition.x}, ${this.localPlayerPosition.y})`);
+      
+      // Clear saved position after using it
+      DeckScene.savedPlayerPosition = null;
+      
+      // Update sprite position
+      if (this.localPlayerSprite) {
+        this.localPlayerSprite.x = this.localPlayerPosition.x;
+        this.localPlayerSprite.y = this.localPlayerPosition.y;
+      }
+      return;
+    }
+
+    // Fall back to center spawn for new players
+    console.log(`📍 Falling back to center spawn`);
     const centerTileX = Math.floor(worldData.tilemap.width / 2);
     const centerTileY = Math.floor(worldData.tilemap.height / 2);
 
@@ -654,5 +830,41 @@ export class DeckScene implements IScene {
    */
   getJoystick(): FloatingJoystick | null {
     return this.joystick;
+  }
+
+  /**
+   * Returns the current nearest POI (for UI to show interact button)
+   */
+  getNearestPOI(): POI | null {
+    return this.currentNearestPOI;
+  }
+
+  /**
+   * Returns whether the nearest POI is occupied
+   */
+  isNearestPOIOccupied(): boolean {
+    if (!this.currentNearestPOI) return false;
+    return this.occupiedPOIs.has(this.currentNearestPOI.id);
+  }
+
+  /**
+   * Requests interaction with the nearest POI
+   */
+  interactWithNearestPOI(ctx: GameContext): void {
+    if (!this.currentNearestPOI || !ctx.netClient) return;
+    if (this.occupiedPOIs.has(this.currentNearestPOI.id)) return;
+
+    ctx.netClient.sendPOIInteract(this.currentNearestPOI.id);
+  }
+
+  /**
+   * Sets a callback for POI state changes (for App UI updates)
+   */
+  setOnPOIStateChange(callback: ((poi: POI | null, occupied: boolean) => void) | null): void {
+    this.onPOIStateChange = callback;
+    // Immediately notify with current state when callback is set
+    if (callback) {
+      this.notifyPOIStateChange();
+    }
   }
 }
