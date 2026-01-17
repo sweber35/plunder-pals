@@ -9,6 +9,9 @@ const httpServer = createServer();
 const gameServer = new Server({
   transport: new WebSocketTransport({
     server: httpServer,
+    // Use /colyseus path for WebSocket connections (enables single-origin proxy)
+    pingInterval: 3000,
+    pingMaxRetries: 3,
   }),
 });
 

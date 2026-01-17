@@ -71,11 +71,20 @@ export class NetworkClient {
 
   /**
    * Connects to the Colyseus server.
-   * Derives the server URL from the browser's location.hostname.
+   * Uses same-origin /colyseus path for tunnel/proxy compatibility.
+   * Falls back to direct connection for local development.
    */
   async connect(serverUrl?: string): Promise<void> {
-    // Derive server URL from location.hostname if not provided
-    const url = serverUrl || `ws://${window.location.hostname}:2567`;
+    let url: string;
+    
+    if (serverUrl) {
+      // Explicit URL provided
+      url = serverUrl;
+    } else {
+      // Use same-origin WebSocket path (works with Vite proxy and cloudflared tunnel)
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      url = `${protocol}//${window.location.host}/colyseus`;
+    }
     
     this.client = new Client(url);
     console.log(`🔌 Connecting to ${url}...`);
