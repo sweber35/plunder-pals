@@ -5,6 +5,7 @@ import {
   TERRAIN_SAND,
   DOCK_MAX_DISTANCE_PX,
   DOCK_INTERACT_RANGE_PX,
+  CHEST_BOARDING_RANGE_OFFSET,
   getShipHullPoint,
 } from '@plunder-pals/shared';
 import type { RuntimePOI } from '../input/POIProximityDetector.js';
@@ -54,7 +55,8 @@ export function computeBoardingPOI(
   shipPose: ShipPose,
   _playerPos: Vec2,
   terrain: WorldTerrainData,
-  maxDistance: number = DOCK_MAX_DISTANCE_PX
+  maxDistance: number = DOCK_MAX_DISTANCE_PX,
+  isPushing: boolean = false
 ): BoardingPOIState {
   // Find nearest shoreline to ship
   const docking = computeDocking(shipPose.x, shipPose.y, terrain, maxDistance);
@@ -66,7 +68,7 @@ export function computeBoardingPOI(
   if (surface === 'ship') {
     return computeBoardingPOIForShip(shipPose, docking);
   } else {
-    return computeBoardingPOIForLand(shipPose, docking);
+    return computeBoardingPOIForLand(shipPose, docking, isPushing);
   }
 }
 
@@ -81,10 +83,10 @@ function computeBoardingPOIForShip(
   // Direction from ship to shoreline in world space
   const dirX = docking.shorelineWorldX - shipPose.x;
   const dirY = docking.shorelineWorldY - shipPose.y;
-  
+
   // Get hull point in this direction (returns deck coordinates)
   const hullPoint = getShipHullPoint(shipPose.heading, dirX, dirY);
-  
+
   if (!hullPoint) {
     return { visible: false, poi: null };
   }
@@ -109,7 +111,8 @@ function computeBoardingPOIForShip(
  */
 function computeBoardingPOIForLand(
   _shipPose: ShipPose,
-  docking: DockingResult
+  docking: DockingResult,
+  isPushing: boolean = false
 ): BoardingPOIState {
   const poi: RuntimePOI = {
     id: 'boarding',
@@ -117,9 +120,9 @@ function computeBoardingPOIForLand(
     x: docking.shorelineWorldX,
     y: docking.shorelineWorldY,
     radius: 16,
-    interactionRange: DOCK_INTERACT_RANGE_PX,
+    interactionRange: DOCK_INTERACT_RANGE_PX + (isPushing ? CHEST_BOARDING_RANGE_OFFSET : 0),
     dynamic: true,
-    actionText: 'Board ship',
+    actionText: isPushing ? '' : 'Board ship',
   };
 
   return { visible: true, poi };
@@ -165,7 +168,7 @@ function computeDocking(
 
       // Skip out-of-bounds tiles
       if (tileX < 0 || tileX >= terrain.width ||
-          tileY < 0 || tileY >= terrain.height) {
+        tileY < 0 || tileY >= terrain.height) {
         continue;
       }
 

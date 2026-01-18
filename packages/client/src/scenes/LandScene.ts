@@ -21,6 +21,7 @@ import {
   INTERP_DELAY_MS,
   worldTerrain,
   deckToWorld,
+  BOARDING_HOLD_DURATION_MS,
 } from '@plunder-pals/shared';
 
 // Lerp factor for smooth reconciliation (per second)
@@ -111,7 +112,13 @@ export class LandScene implements IScene {
   private localPlayerIsDigging: boolean = false;
   private onDigStartCallback: ((data: { tileX: number; tileY: number; durationMs: number }) => void) | null = null;
   private onDigResult: ((result: { tileX: number; tileY: number; success: boolean; reason?: DigFailReason }) => void) | null = null;
+
   private unsubscribeDigStart: (() => void) | null = null;
+
+  // Pushing state tracking
+  private localPlayerIsPushing: boolean = false;
+  private boardingHoldTimer: number = 0;
+  private hasBoardedWithChest: boolean = false;
 
   // Unsubscribe function for dig result listener
   private unsubscribeDigResult: (() => void) | null = null;
@@ -323,7 +330,7 @@ export class LandScene implements IScene {
 
     for (let i = 0; i < this.shipSnapshots.length - 1; i++) {
       if (this.shipSnapshots[i].timestamp <= renderTime &&
-          this.shipSnapshots[i + 1].timestamp >= renderTime) {
+        this.shipSnapshots[i + 1].timestamp >= renderTime) {
         older = this.shipSnapshots[i];
         newer = this.shipSnapshots[i + 1];
         break;
@@ -353,7 +360,7 @@ export class LandScene implements IScene {
    */
   private processPlayersFromMessage(
     ctx: GameContext,
-    players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string }>
+    players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; isPushing?: boolean }>
   ): void {
     const currentPlayerIds = new Set<string>();
 
@@ -365,6 +372,8 @@ export class LandScene implements IScene {
         // Only update if player is on land
         if (player.surface === 'land') {
           this.handleServerPositionUpdate({ x: player.worldX, y: player.worldY });
+          // Update pushing state
+          this.localPlayerIsPushing = !!player.isPushing;
         }
       } else {
         // Handle remote players on land
@@ -483,7 +492,13 @@ export class LandScene implements IScene {
     this.unsubscribeDigStart = null;
 
     // Reset dig state
+    // Reset dig state
     this.localPlayerIsDigging = false;
+
+    // Reset pushing/boarding state
+    this.localPlayerIsPushing = false;
+    this.boardingHoldTimer = 0;
+    this.hasBoardedWithChest = false;
 
     // Clean up POI systems
     this.poiHighlight?.destroy();
@@ -604,6 +619,9 @@ export class LandScene implements IScene {
     // Update boarding POI
     this.updateBoardingPOI();
 
+    // Update boarding hold logic
+    this.updateBoardingLogic(ctx, dt);
+
     // Update POI proximity detection
     this.updatePOIProximity();
 
@@ -639,7 +657,9 @@ export class LandScene implements IScene {
       'land',
       this.renderedShip,
       this.localPlayerPosition,
-      worldTerrain
+      worldTerrain,
+      undefined,
+      this.localPlayerIsPushing
     );
 
     if (boardingState.visible && boardingState.poi) {
@@ -648,6 +668,48 @@ export class LandScene implements IScene {
     } else {
       this.poiProximity?.setRuntimePOIs([]);
       this.poiRenderer?.setRuntimePOIs([]);
+    }
+  }
+
+  /**
+   * Updates logic for holding to board with chest
+   */
+  private updateBoardingLogic(ctx: GameContext, dt: number): void {
+    if (!this.poiRenderer || !ctx.netClient) return;
+
+    // Reset if we already boarded this session (wait for state change/reset)
+    if (this.hasBoardedWithChest) {
+      // If we're no longer pushing, reset the flag so we can board again if we find another chest
+      if (!this.localPlayerIsPushing) {
+        this.hasBoardedWithChest = false;
+      }
+      return;
+    }
+
+    // Check if we are pushing and near the boarding POI
+    const isPushing = this.localPlayerIsPushing;
+    const isNearBoarding = this.currentNearestPOI?.id === 'boarding';
+
+    if (isPushing && isNearBoarding) {
+      // Increase timer
+      this.boardingHoldTimer += dt * 1000;
+      const progress = this.boardingHoldTimer / BOARDING_HOLD_DURATION_MS;
+      this.poiRenderer.setBoardingProgress(progress);
+
+      if (this.boardingHoldTimer >= BOARDING_HOLD_DURATION_MS) {
+        // Trigger boarding
+        console.log('📦 Auto-boarding with chest!');
+        ctx.netClient.boardWithChest();
+        this.boardingHoldTimer = 0;
+        this.poiRenderer.setBoardingProgress(0);
+        this.hasBoardedWithChest = true; // Prevent multiple triggers
+      }
+    } else {
+      // Reset timer if condition lost
+      if (this.boardingHoldTimer > 0) {
+        this.boardingHoldTimer = 0;
+        this.poiRenderer.setBoardingProgress(0);
+      }
     }
   }
 

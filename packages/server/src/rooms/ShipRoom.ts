@@ -159,6 +159,10 @@ export class ShipRoom extends Room<RoomState> {
       this.handleStartDig(client);
     });
 
+    this.onMessage('treasure/boardWithChest', (client) => {
+      this.handleBoardWithChest(client);
+    });
+
     // Start the simulation loop
     this.startSimulationLoop();
 
@@ -304,7 +308,7 @@ export class ShipRoom extends Room<RoomState> {
    */
   private startSimulationLoop(): void {
     const tickMs = 1000 / SERVER_TICK_HZ;
-    
+
     this.tickInterval = setInterval(() => {
       this.simulationTick(tickMs / 1000);
     }, tickMs);
@@ -336,12 +340,12 @@ export class ShipRoom extends Room<RoomState> {
       if (this.playerDigStates.has(sessionId)) {
         return;
       }
-      
+
       // Skip normal movement if player is pushing (handled by stepChestPush)
       if (player.isPushing) {
         return;
       }
-      
+
       const input = this.playerInputs.get(sessionId) || { x: 0, y: 0 };
       stepPlayer(
         player,
@@ -355,7 +359,7 @@ export class ShipRoom extends Room<RoomState> {
 
     // Update ship simulation with accumulated rowing power
     this.rowingPower = stepShip(this.state.ship, this.rowingPower, dt);
-    
+
     // Apply terrain collision to ship
     const collisionResult = resolveShipTerrainCollision(
       this.state.ship.x,
@@ -367,13 +371,13 @@ export class ShipRoom extends Room<RoomState> {
       this.worldTerrain,
       WORLD_TILE_SIZE
     );
-    
+
     // Apply resolved position and velocity
     this.state.ship.x = collisionResult.resolvedX;
     this.state.ship.y = collisionResult.resolvedY;
     this.state.ship.vx = collisionResult.resolvedVx;
     this.state.ship.vy = collisionResult.resolvedVy;
-    
+
     // Broadcast ship state via custom message (workaround for nested schema sync issue)
     this.broadcast('ship/state', {
       x: this.state.ship.x,
@@ -382,7 +386,7 @@ export class ShipRoom extends Room<RoomState> {
       vx: this.state.ship.vx,
       vy: this.state.ship.vy,
     });
-    
+
     // Broadcast all player positions via custom message (workaround for schema sync issue)
     const playersData: PlayerStateData[] = [];
     this.state.players.forEach((player, sessionId) => {
@@ -554,10 +558,10 @@ export class ShipRoom extends Room<RoomState> {
       // Compute deck position on ship collision hull facing the shoreline
       const dirX = docking.shorelineWorldX - shipPose.x;
       const dirY = docking.shorelineWorldY - shipPose.y;
-      
+
       // Get hull point in this direction (returns deck coordinates)
       const hullPoint = getShipHullPoint(shipPose.heading, dirX, dirY);
-      
+
       if (hullPoint) {
         player.deckX = hullPoint.x;
         player.deckY = hullPoint.y;
@@ -691,7 +695,7 @@ export class ShipRoom extends Room<RoomState> {
    */
   private checkCompletedDigs(now: number): void {
     const completedDigs: string[] = [];
-    
+
     this.playerDigStates.forEach((digState, sessionId) => {
       if (now >= digState.endTime) {
         completedDigs.push(sessionId);
@@ -703,7 +707,7 @@ export class ShipRoom extends Room<RoomState> {
       if (!digState) continue;
 
       this.playerDigStates.delete(sessionId);
-      
+
       // Find the client
       const client = this.clients.find(c => c.sessionId === sessionId);
       if (!client) continue;
@@ -790,6 +794,100 @@ export class ShipRoom extends Room<RoomState> {
     console.log(`⛏️ Player ${client.sessionId} started digging at (${tileX}, ${tileY})`);
   }
 
+
+
+  /**
+   * Handles a player requesting to board with a chest (auto-boarding)
+   */
+  private handleBoardWithChest(client: Client): void {
+    const player = this.state.players.get(client.sessionId);
+    if (!player) return;
+
+    // Must be pushing a chest
+    if (!player.isPushing || !player.pushingChestId) {
+      console.warn(`Player ${client.sessionId} tried to board with chest but is not pushing`);
+      return;
+    }
+
+    // Must be on land
+    if (player.surface !== 'land') {
+      console.warn(`Player ${client.sessionId} tried to board with chest but is not on land`);
+      return;
+    }
+
+    // Reuse boarding interaction logic to validate distance/docking
+    const shipPose = this.getShipPose();
+    const docking = computeDocking(
+      shipPose.x,
+      shipPose.y,
+      this.worldTerrain,
+      DOCK_MAX_DISTANCE_PX
+    );
+
+    if (!docking.dockable) {
+      return; // Not close enough
+    }
+
+    // Validate player is within interaction range (with extra offset for chest)
+    const playerWorldPos = { x: player.worldX, y: player.worldY };
+
+    // Boarding POI is at shoreline
+    const poiWorldPos = { x: docking.shorelineWorldX, y: docking.shorelineWorldY };
+
+    const distance = vec2Distance(playerWorldPos, poiWorldPos);
+    // Use the extended range constant if available, otherwise hardcode the offset
+    // interactionRange was: DOCK_INTERACT_RANGE_PX + CHEST_BOARDING_RANGE_OFFSET (16)
+    // DOCK_INTERACT_RANGE_PX is 48. Total 64.
+    if (distance > DOCK_INTERACT_RANGE_PX + 16 + 16) { // 16 offset + 16 tolerance
+      return; // Out of range
+    }
+
+    // Valid boarding!
+
+    // 1. Move player to ship
+    // Compute deck position on ship collision hull facing the shoreline
+    const dirX = docking.shorelineWorldX - shipPose.x;
+    const dirY = docking.shorelineWorldY - shipPose.y;
+    const hullPoint = getShipHullPoint(shipPose.heading, dirX, dirY);
+
+    if (hullPoint) {
+      player.deckX = hullPoint.x;
+      player.deckY = hullPoint.y;
+    } else {
+      player.deckX = SHIP_ORIGIN_X;
+      player.deckY = SHIP_ORIGIN_Y;
+    }
+
+    player.surface = 'ship';
+    player.lastDeckX = player.deckX;
+    player.lastDeckY = player.deckY;
+
+    const worldPos = deckToWorld(
+      player.deckX,
+      player.deckY,
+      shipPose.x,
+      shipPose.y,
+      shipPose.heading
+    );
+    player.worldX = worldPos.x;
+    player.worldY = worldPos.y;
+
+    // 2. Handle the chest
+    const chestId = player.pushingChestId;
+    const chest = this.state.treasureChests.get(chestId);
+
+    // Clear pushing state
+    player.isPushing = false;
+    player.pushingChestId = '';
+
+    if (chest) {
+      chest.pushedBy = '';
+      chest.active = false; // "Bank" the chest (hide it)
+      // TODO: Increment score or add to ship cargo list
+      console.log(`📦 Chest ${chestId} loaded onto ship by ${client.sessionId} `);
+    }
+  }
+
   /**
    * Processes a completed dig action.
    */
@@ -825,16 +923,16 @@ export class ShipRoom extends Room<RoomState> {
     if (!alreadyRevealed && tileX === treasure.tileX && tileY === treasure.tileY) {
       // Found the treasure!
       treasure.revealed = true;
-      
+
       // Spawn the treasure chest at this location
       this.spawnTreasureChest(islandId, tileX, tileY);
-      
+
       client.send('treasure/digResult', {
         tileX,
         tileY,
         success: true,
       });
-      console.log(`💰 Player ${client.sessionId} found treasure on island ${islandId} at (${tileX}, ${tileY})`);
+      console.log(`💰 Player ${client.sessionId} found treasure on island ${islandId} at(${tileX}, ${tileY})`);
     } else {
       // Wrong tile, no treasure here
       client.send('treasure/digResult', {
@@ -842,11 +940,11 @@ export class ShipRoom extends Room<RoomState> {
         tileY,
         success: false,
       });
-      console.log(`⛏️ Player ${client.sessionId} finished digging at (${tileX}, ${tileY}) - no treasure`);
+      console.log(`⛏️ Player ${client.sessionId} finished digging at(${tileX}, ${tileY}) - no treasure`);
     }
 
     // Track this spot as dug and broadcast to all clients
-    const spotKey = `${tileX},${tileY}`;
+    const spotKey = `${tileX},${tileY} `;
     if (!this.dugSpots.has(spotKey)) {
       this.dugSpots.add(spotKey);
       this.broadcast('treasure/newDugSpot', { tileX, tileY });
@@ -859,7 +957,7 @@ export class ShipRoom extends Room<RoomState> {
    */
   private spawnTreasureChest(islandId: number, tileX: number, tileY: number): void {
     const chestId = String(islandId);
-    
+
     // Don't spawn duplicate chests for the same island
     if (this.state.treasureChests.has(chestId)) {
       console.log(`📦 Chest already exists for island ${islandId}, skipping spawn`);
@@ -880,6 +978,6 @@ export class ShipRoom extends Room<RoomState> {
 
     this.state.treasureChests.set(chestId, chest);
 
-    console.log(`📦 Spawned treasure chest for island ${islandId} at world (${worldX.toFixed(1)}, ${worldY.toFixed(1)})`);
+    console.log(`Spawned treasure chest for island ${islandId} at world(${worldX.toFixed(1)}, ${worldY.toFixed(1)})`);
   }
 }

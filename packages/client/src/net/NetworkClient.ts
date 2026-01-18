@@ -11,6 +11,7 @@ export interface PlayerStateData {
   x: number;
   y: number;
   mode: 'deck' | 'helm';
+  isPushing?: boolean;
   onChange?: (callback: () => void) => void;
 }
 
@@ -76,7 +77,7 @@ export class NetworkClient {
   private poiDeniedListeners: Array<(poiId: string, reason: string) => void> = [];
 
   // Players state listeners (custom message workaround for schema sync)
-  private playersStateListeners: Array<(players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; isDigging?: boolean }>) => void> = [];
+  private playersStateListeners: Array<(players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; isDigging?: boolean; isPushing?: boolean }>) => void> = [];
 
   // Treasure dig result listeners
   private digResultListeners: Array<(result: { tileX: number; tileY: number; success: boolean; reason?: DigFailReason }) => void> = [];
@@ -103,7 +104,7 @@ export class NetworkClient {
    */
   async connect(serverUrl?: string): Promise<void> {
     let url: string;
-    
+
     if (serverUrl) {
       // Explicit URL provided
       url = serverUrl;
@@ -112,7 +113,7 @@ export class NetworkClient {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       url = `${protocol}//${window.location.host}/colyseus`;
     }
-    
+
     this.client = new Client(url);
     console.log(`🔌 Connecting to ${url}...`);
   }
@@ -128,7 +129,7 @@ export class NetworkClient {
     }
 
     this.room = await this.client.joinOrCreate<RoomStateData>(roomName);
-    
+
     // Listen for welcome message
     this.room.onMessage('server/welcome', (message: { serverTime: number; yourId: string }) => {
       this.localPlayerId = message.yourId;
@@ -166,7 +167,7 @@ export class NetworkClient {
     });
 
     // Listen for players state updates (workaround for schema sync issue)
-    this.room.onMessage('players/state', (data: { players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; isDigging?: boolean }> }) => {
+    this.room.onMessage('players/state', (data: { players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; isDigging?: boolean; isPushing?: boolean }> }) => {
       for (const listener of this.playersStateListeners) {
         listener(data.players);
       }
@@ -415,12 +416,20 @@ export class NetworkClient {
   /**
    * Subscribe to players state updates (custom message workaround for schema sync)
    */
-  onPlayersState(listener: (players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; isDigging?: boolean }>) => void): () => void {
+  onPlayersState(listener: (players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; isDigging?: boolean; isPushing?: boolean }>) => void): () => void {
     this.playersStateListeners.push(listener);
     return () => {
       const index = this.playersStateListeners.indexOf(listener);
       if (index !== -1) this.playersStateListeners.splice(index, 1);
     };
+  }
+
+  /**
+   * Requests to board ship with treasure chest
+   */
+  boardWithChest(): void {
+    if (!this.room || !this.isConnectionOpen()) return;
+    this.room.send('treasure/boardWithChest', {});
   }
 
   /**

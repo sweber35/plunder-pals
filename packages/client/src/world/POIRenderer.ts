@@ -14,6 +14,10 @@ export class POIRenderer {
   private runtimePOIs: RuntimePOI[] = [];
   private runtimeContainer: Container;
 
+  // Progress ring state
+  private boardingProgress: number = 0; // 0 to 1
+  private boardingRingGraphics: Graphics | null = null;
+
   // Colors for different POI types
   private static readonly POI_COLORS: Record<POI['kind'], number> = {
     wheel: 0xFFD700,   // Gold for ship wheel
@@ -48,6 +52,14 @@ export class POIRenderer {
   }
 
   /**
+   * Sets the boarding progress (0 to 1) and updates visuals
+   */
+  setBoardingProgress(progress: number): void {
+    this.boardingProgress = Math.max(0, Math.min(1, progress));
+    this.updateBoardingRing();
+  }
+
+  /**
    * Renders all static POI markers
    */
   private renderPOIs(): void {
@@ -64,10 +76,16 @@ export class POIRenderer {
   private renderRuntimePOIs(): void {
     // Clear existing runtime graphics
     this.runtimeContainer.removeChildren();
+    this.boardingRingGraphics = null;
 
     for (const poi of this.runtimePOIs) {
       const graphics = this.createRuntimePOIGraphics(poi);
       this.runtimeContainer.addChild(graphics);
+    }
+
+    // If we have boarding POI, update ring immediately
+    if (this.runtimePOIs.some(p => p.id === 'boarding')) {
+      this.updateBoardingRing();
     }
   }
 
@@ -140,6 +158,36 @@ export class POIRenderer {
 
     // Draw anchor icon
     this.drawAnchorIcon(graphics, x, y, radius);
+
+    // Create separate graphics object for the progress ring so we can update it cheaply
+    // It's attached to the runtimeContainer but positioned over this POI
+    if (!this.boardingRingGraphics) {
+      this.boardingRingGraphics = new Graphics();
+      graphics.addChild(this.boardingRingGraphics);
+    }
+  }
+
+  /**
+   * Updates the visual state of the boarding ring
+   */
+  private updateBoardingRing(): void {
+    if (!this.boardingRingGraphics) return;
+
+    const graphics = this.boardingRingGraphics;
+    graphics.clear();
+
+    if (this.boardingProgress <= 0) return;
+
+    // Find boarding POI to get position/radius
+    const poi = this.runtimePOIs.find(p => p.id === 'boarding');
+    if (!poi) return;
+
+    const { x, y, radius } = poi;
+    const startAngle = -Math.PI / 2;
+    const endAngle = startAngle + this.boardingProgress * Math.PI * 2;
+
+    graphics.arc(x, y, radius + 6, startAngle, endAngle);
+    graphics.stroke({ color: 0xFFFFFF, width: 3, alpha: 1.0 });
   }
 
   /**
@@ -147,7 +195,7 @@ export class POIRenderer {
    */
   private drawAnchorIcon(graphics: Graphics, x: number, y: number, radius: number): void {
     const scale = radius / 16;
-    
+
     graphics.stroke({ color: 0xFFFFFF, width: 2 * scale });
 
     // Anchor ring at top
@@ -211,7 +259,7 @@ export class POIRenderer {
       const startY = y + Math.sin(angle) * innerRadius;
       const endX = x + Math.cos(angle) * spokeLength;
       const endY = y + Math.sin(angle) * spokeLength;
-      
+
       graphics.moveTo(startX, startY);
       graphics.lineTo(endX, endY);
     }
@@ -251,13 +299,13 @@ export class POIRenderer {
     const points = 5;
 
     graphics.stroke({ color: 0xFFFFFF, width: 2 });
-    
+
     for (let i = 0; i < points * 2; i++) {
       const r = i % 2 === 0 ? outerRadius : innerRadius;
       const angle = (i * Math.PI) / points - Math.PI / 2;
       const px = x + Math.cos(angle) * r;
       const py = y + Math.sin(angle) * r;
-      
+
       if (i === 0) {
         graphics.moveTo(px, py);
       } else {
@@ -277,7 +325,7 @@ export class POIRenderer {
       const dx = worldX - poi.x;
       const dy = worldY - poi.y;
       const distance = Math.sqrt(dx * dx + dy * dy);
-      
+
       if (distance <= poi.radius) {
         return poi;
       }
@@ -288,7 +336,7 @@ export class POIRenderer {
       const dx = worldX - poi.x;
       const dy = worldY - poi.y;
       const distance = Math.sqrt(dx * dx + dy * dy);
-      
+
       if (distance <= poi.radius) {
         return poi;
       }
