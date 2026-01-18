@@ -7,9 +7,26 @@ import { DeckScene } from '../scenes/DeckScene';
 import { LandScene } from '../scenes/LandScene';
 import type { RuntimePOI } from '../input/POIProximityDetector';
 
+/**
+ * Detects if the current device is running iOS
+ */
+function isIOS(): boolean {
+  return /iPad|iPhone|iPod/.test(navigator.userAgent) || 
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+/**
+ * Detects if the app is running in standalone mode (added to home screen)
+ */
+function isStandalone(): boolean {
+  return window.matchMedia('(display-mode: standalone)').matches ||
+    (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
+}
+
 export function App() {
   const [currentScene, setCurrentScene] = useState<'deck' | 'helm' | 'land'>('deck');
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showIOSPrompt, setShowIOSPrompt] = useState(false);
   const [nearestPOI, setNearestPOI] = useState<POI | RuntimePOI | null>(null);
   const [isPOIOccupied, setIsPOIOccupied] = useState(false);
   const [poiActionText, setPOIActionText] = useState<string | undefined>(undefined);
@@ -18,7 +35,17 @@ export function App() {
   const gameContextRef = useRef<GameContext | null>(null);
   const digTimerRef = useRef<number | null>(null);
 
+  // Check if we're on iOS and not in standalone mode
+  const isiOSDevice = isIOS();
+  const isInStandalone = isStandalone();
+
   const handleFullscreenToggle = useCallback(async () => {
+    // On iOS, show the "Add to Home Screen" prompt instead
+    if (isiOSDevice && !isInStandalone) {
+      setShowIOSPrompt(true);
+      return;
+    }
+
     try {
       if (!document.fullscreenElement) {
         await document.documentElement.requestFullscreen();
@@ -39,7 +66,7 @@ export function App() {
     } catch (err) {
       console.error('Fullscreen error:', err);
     }
-  }, []);
+  }, [isiOSDevice, isInStandalone]);
 
   // Listen for fullscreen changes (e.g., user pressing Escape)
   useEffect(() => {
@@ -199,6 +226,17 @@ export function App() {
   // Show dig button on land when not near a POI
   const showDigButton = currentScene === 'land' && !nearestPOI;
 
+  // Determine fullscreen button text
+  const getFullscreenButtonText = () => {
+    if (isiOSDevice && !isInStandalone) {
+      return 'Add to Home';
+    }
+    return 'Fullscreen';
+  };
+
+  // Hide fullscreen button if already in fullscreen or in iOS standalone mode
+  const showFullscreenButton = !isFullscreen && !isInStandalone;
+
   return (
     <div style={{ width: '100%', height: '100%', position: 'relative' }}>
       <GameView
@@ -207,6 +245,61 @@ export function App() {
         onNearestPOIChange={handleNearestPOIChange}
         gameContextRef={gameContextRef}
       />
+      
+      {/* iOS Add to Home Screen Prompt */}
+      {showIOSPrompt && (
+        <div
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            backgroundColor: 'rgba(0, 0, 0, 0.85)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 100,
+          }}
+          onClick={() => setShowIOSPrompt(false)}
+        >
+          <div
+            style={{
+              backgroundColor: '#2a2a4e',
+              borderRadius: '16px',
+              padding: '24px',
+              maxWidth: '320px',
+              textAlign: 'center',
+              color: '#fff',
+              boxShadow: '0 4px 24px rgba(0, 0, 0, 0.5)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 style={{ margin: '0 0 16px 0', fontSize: '20px' }}>
+              Add to Home Screen
+            </h2>
+            <p style={{ margin: '0 0 16px 0', fontSize: '14px', lineHeight: '1.5', color: '#ccc' }}>
+              For the best fullscreen experience on iOS:
+            </p>
+            <ol style={{ textAlign: 'left', margin: '0 0 16px 0', paddingLeft: '20px', fontSize: '14px', lineHeight: '1.8', color: '#ccc' }}>
+              <li>Tap the <strong style={{ color: '#fff' }}>Share</strong> button <span style={{ fontSize: '16px' }}>⬆️</span></li>
+              <li>Scroll down and tap <strong style={{ color: '#fff' }}>Add to Home Screen</strong></li>
+              <li>Tap <strong style={{ color: '#fff' }}>Add</strong></li>
+              <li>Open the app from your home screen</li>
+            </ol>
+            <button
+              onClick={() => setShowIOSPrompt(false)}
+              style={{
+                ...buttonStyle,
+                backgroundColor: '#4a90d9',
+                width: '100%',
+              }}
+            >
+              Got it
+            </button>
+          </div>
+        </div>
+      )}
       
       {/* UI Overlay */}
       <div
@@ -219,10 +312,10 @@ export function App() {
           gap: '8px',
         }}
       >
-        {/* Fullscreen button - hidden when in fullscreen */}
-        {!isFullscreen && (
+        {/* Fullscreen button - hidden when in fullscreen or iOS standalone */}
+        {showFullscreenButton && (
           <button onClick={handleFullscreenToggle} style={buttonStyle}>
-            Fullscreen
+            {getFullscreenButtonText()}
           </button>
         )}
 
