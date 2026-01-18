@@ -12,6 +12,7 @@ import type { WorldData, Vec2, POI } from '@plunder-pals/shared';
 import { PLAYER_SPEED, PLAYER_RADIUS, TILE_SIZE, SNAP_THRESHOLD, INTERP_DELAY_MS, worldTerrain } from '@plunder-pals/shared';
 import { OceanRenderer } from '../world/OceanRenderer';
 import { WorldTerrainRenderer } from '../world/WorldTerrainRenderer';
+import { TreasureChestRenderer } from '../world/TreasureChestRenderer';
 import { applyWorldCamera, type ShipPose } from '../world/ShipCamera';
 import { computeBoardingPOI } from '../world/BoardingPOI';
 
@@ -60,6 +61,7 @@ export class DeckScene implements IScene {
   private deckLayer: Container | null = null;
   private oceanRenderer: OceanRenderer | null = null;
   private terrainRenderer: WorldTerrainRenderer | null = null;
+  private treasureChestRenderer: TreasureChestRenderer | null = null;
 
   // Camera pan offset (smoothed)
   private panPx: Vec2 = { x: 0, y: 0 };
@@ -131,6 +133,10 @@ export class DeckScene implements IScene {
     // Create terrain renderer (islands/landmasses) - added after ocean so terrain renders on top
     this.terrainRenderer = new WorldTerrainRenderer(worldTerrain);
     this.worldLayer.addChild(this.terrainRenderer.container);
+
+    // Create treasure chest renderer (renders chests on land in world coordinates)
+    this.treasureChestRenderer = new TreasureChestRenderer();
+    this.worldLayer.addChild(this.treasureChestRenderer.container);
 
     // Create deck layer (front) - shows tilemap, players, POIs
     // Does NOT rotate (player rotates with ship)
@@ -547,6 +553,12 @@ export class DeckScene implements IScene {
       this.terrainRenderer = null;
     }
 
+    // Clean up treasure chest renderer
+    if (this.treasureChestRenderer) {
+      this.treasureChestRenderer.destroy();
+      this.treasureChestRenderer = null;
+    }
+
     // Clean up deck layer
     if (this.deckLayer) {
       this.deckLayer.destroy();
@@ -576,6 +588,9 @@ export class DeckScene implements IScene {
 
     // Update remote players
     this.updateRemotePlayers(ctx);
+
+    // Update treasure chests from server state
+    this.updateTreasureChests(ctx, dt);
 
     // Update ship interpolation for world layer
     this.updateShipInterpolation();
@@ -1186,5 +1201,19 @@ export class DeckScene implements IScene {
     if (callback) {
       this.notifyPOIStateChange();
     }
+  }
+
+  /**
+   * Updates treasure chest rendering from server state
+   */
+  private updateTreasureChests(ctx: GameContext, dt: number): void {
+    if (!this.treasureChestRenderer || !ctx.netClient) return;
+
+    // Push new snapshots from server state
+    const chests = ctx.netClient.getTreasureChests();
+    this.treasureChestRenderer.updateChests(chests);
+
+    // Update interpolation and rendering
+    this.treasureChestRenderer.update(dt);
   }
 }

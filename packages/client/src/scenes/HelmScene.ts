@@ -10,6 +10,7 @@ import { TilemapRenderer } from '../world/TilemapRenderer';
 import { POIRenderer } from '../world/POIRenderer';
 import { ShipCollisionDebug } from '../world/ShipCollisionDebug';
 import { InterpolationBuffer } from '../net/InterpolationBuffer';
+import { TreasureChestRenderer } from '../world/TreasureChestRenderer';
 import { applyWorldCamera, type ShipPose } from '../world/ShipCamera';
 
 // Import ship deck data
@@ -48,6 +49,7 @@ export class HelmScene implements IScene {
   private remotePlayerSprites: Map<string, Graphics> = new Map();
   private landPlayerSprites: Map<string, Graphics> = new Map();
   private landPlayerBuffers: Map<string, InterpolationBuffer> = new Map();
+  private treasureChestRenderer: TreasureChestRenderer | null = null;
   private label: Text | null = null;
   private coordsLabel: Text | null = null;
   private rowingLabel: Text | null = null;
@@ -88,6 +90,10 @@ export class HelmScene implements IScene {
     // Create terrain renderer (islands/landmasses) - added after ocean so terrain renders on top
     this.terrainRenderer = new WorldTerrainRenderer(worldTerrain);
     this.worldContainer.addChild(this.terrainRenderer.container);
+
+    // Create treasure chest renderer (renders chests on land in world coordinates)
+    this.treasureChestRenderer = new TreasureChestRenderer();
+    this.worldContainer.addChild(this.treasureChestRenderer.container);
 
     // Create ship container (holds deck tilemap and POIs, stays fixed at screen center)
     this.shipContainer = new Container();
@@ -231,6 +237,10 @@ export class HelmScene implements IScene {
       this.terrainRenderer.destroy();
       this.terrainRenderer = null;
     }
+    if (this.treasureChestRenderer) {
+      this.treasureChestRenderer.destroy();
+      this.treasureChestRenderer = null;
+    }
     if (this.tilemapRenderer) {
       this.tilemapRenderer.destroy();
       this.tilemapRenderer = null;
@@ -285,6 +295,9 @@ export class HelmScene implements IScene {
 
     // Update remote players
     this.updateRemotePlayers(ctx);
+
+    // Update treasure chests from server state
+    this.updateTreasureChests(ctx, dt);
 
     // Update camera to follow ship (world rotates around ship)
     this.updateCamera(ctx);
@@ -665,6 +678,20 @@ export class HelmScene implements IScene {
         sprite.y = pos.y;
       }
     });
+  }
+
+  /**
+   * Updates treasure chest rendering from server state
+   */
+  private updateTreasureChests(ctx: GameContext, dt: number): void {
+    if (!this.treasureChestRenderer || !ctx.netClient) return;
+
+    // Push new snapshots from server state
+    const chests = ctx.netClient.getTreasureChests();
+    this.treasureChestRenderer.updateChests(chests);
+
+    // Update interpolation and rendering
+    this.treasureChestRenderer.update(dt);
   }
 
   getRowingGesture(): RowingGesture | null {
