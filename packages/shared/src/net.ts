@@ -30,6 +30,8 @@ export type PlayerStateData = {
   worldY: number;
   heading: number;
   isDigging?: boolean;
+  isPushing?: boolean;
+  pushingChestId?: string;
 };
 
 // Players state broadcast message payload

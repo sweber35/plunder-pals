@@ -34,4 +34,10 @@ export class PlayerState extends Schema {
 
   /** Player's heading/rotation in radians (0 = facing up/north) */
   @type('number') heading: number = 0;
+
+  /** Whether the player is currently pushing a chest */
+  @type('boolean') isPushing: boolean = false;
+
+  /** ID of the chest being pushed (empty if not pushing) */
+  @type('string') pushingChestId: string = '';
 }

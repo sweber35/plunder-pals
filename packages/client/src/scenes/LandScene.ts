@@ -11,6 +11,7 @@ import { WorldTerrainRenderer } from '../world/WorldTerrainRenderer.js';
 import { ShipRenderer } from '../world/ShipRenderer.js';
 import { DebugTreasureRenderer } from '../world/DebugTreasureRenderer.js';
 import { DugSpotRenderer } from '../world/DugSpotRenderer.js';
+import { TreasureChestRenderer } from '../world/TreasureChestRenderer.js';
 import { computeBoardingPOI, type ShipPose } from '../world/BoardingPOI.js';
 import type { Vec2, POI, DigFailReason } from '@plunder-pals/shared';
 import {
@@ -58,6 +59,7 @@ export class LandScene implements IScene {
   private shipPlayersContainer: Container | null = null;
   private debugTreasureRenderer: DebugTreasureRenderer | null = null;
   private dugSpotRenderer: DugSpotRenderer | null = null;
+  private treasureChestRenderer: TreasureChestRenderer | null = null;
 
   // UI
   private label: Text | null = null;
@@ -138,6 +140,10 @@ export class LandScene implements IScene {
     // Create dug spot renderer (shows where players have dug)
     this.dugSpotRenderer = new DugSpotRenderer();
     this.worldLayer.addChild(this.dugSpotRenderer.container);
+
+    // Create treasure chest renderer
+    this.treasureChestRenderer = new TreasureChestRenderer();
+    this.worldLayer.addChild(this.treasureChestRenderer.container);
 
     // Create ship renderer (shows ship from world view)
     this.shipRenderer = new ShipRenderer();
@@ -547,6 +553,11 @@ export class LandScene implements IScene {
       this.dugSpotRenderer = null;
     }
 
+    if (this.treasureChestRenderer) {
+      this.treasureChestRenderer.destroy();
+      this.treasureChestRenderer = null;
+    }
+
     this.unsubscribeDugSpots?.();
     this.unsubscribeDugSpots = null;
 
@@ -601,6 +612,9 @@ export class LandScene implements IScene {
 
     // Update debug treasure animation
     this.debugTreasureRenderer?.update(dt);
+
+    // Update treasure chests from server state
+    this.updateTreasureChests(ctx, dt);
 
     // Update camera to follow player
     this.updateCamera(ctx, dt);
@@ -1046,5 +1060,19 @@ export class LandScene implements IScene {
    */
   setDebugTreasures(treasures: Array<{ islandId: number; tileX: number; tileY: number }>): void {
     this.debugTreasureRenderer?.setTreasures(treasures);
+  }
+
+  /**
+   * Updates treasure chest rendering from server state
+   */
+  private updateTreasureChests(ctx: GameContext, dt: number): void {
+    if (!this.treasureChestRenderer || !ctx.netClient) return;
+
+    // Push new snapshots from server state
+    const chests = ctx.netClient.getTreasureChests();
+    this.treasureChestRenderer.updateChests(chests);
+
+    // Update interpolation and rendering
+    this.treasureChestRenderer.update(dt);
   }
 }

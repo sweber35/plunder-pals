@@ -43,3 +43,11 @@ export const LAND_PLAYER_SPEED = PLAYER_SPEED; // Same speed on land as on deck
 
 // Dig action constants
 export const DIG_DURATION_MS = 2000;          // Time to complete a dig action
+
+// Treasure chest constants
+export const CHEST_RADIUS_PX = 20;                                      // Chest collision radius
+export const CHEST_PUSH_SPEED_PX_S = 90;                                // Push speed (slower than walk)
+export const CHEST_ATTACH_EPSILON_PX = 6;                               // Extra distance for attachment
+export const CHEST_DETACH_DISTANCE_PX = PLAYER_RADIUS + CHEST_RADIUS_PX + 12; // Distance to auto-detach
+export const CHEST_INPUT_DEADZONE = 0.1;                                // Min input magnitude to push
+export const CHEST_ATTACH_DOT_THRESHOLD = 0.4;                          // Min dot product to attach

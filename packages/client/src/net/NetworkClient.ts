@@ -41,6 +41,11 @@ export interface RoomStateData {
     revealTreasure: boolean;
     buriedTreasures: Array<{ islandId: number; tileX: number; tileY: number }>;
   };
+  treasureChests?: {
+    forEach(callback: (chest: { id: string; x: number; y: number; active: boolean; pushedBy: string }, key: string) => void): void;
+    onAdd?(callback: (chest: { id: string; x: number; y: number; active: boolean; pushedBy: string }, key: string) => void): void;
+    onRemove?(callback: (chest: { id: string; x: number; y: number; active: boolean; pushedBy: string }, key: string) => void): void;
+  };
 }
 
 /**
@@ -86,6 +91,10 @@ export class NetworkClient {
   // Dug spots tracking
   private dugSpots: Set<string> = new Set();
   private dugSpotListeners: Array<(spot: { tileX: number; tileY: number }) => void> = [];
+
+  // Treasure chest state (from custom message workaround)
+  private treasureChests: Array<{ id: string; x: number; y: number; active: boolean; pushedBy: string }> = [];
+  private treasureChestListeners: Array<(chests: Array<{ id: string; x: number; y: number; active: boolean; pushedBy: string }>) => void> = [];
 
   /**
    * Connects to the Colyseus server.
@@ -206,6 +215,14 @@ export class NetworkClient {
         for (const listener of this.dugSpotListeners) {
           listener(data);
         }
+      }
+    });
+
+    // Listen for treasure chest state updates (workaround for schema sync issue)
+    this.room.onMessage('treasure/chestState', (data: { chests: Array<{ id: string; x: number; y: number; active: boolean; pushedBy: string }> }) => {
+      this.treasureChests = data.chests;
+      for (const listener of this.treasureChestListeners) {
+        listener(data.chests);
       }
     });
 
@@ -481,6 +498,28 @@ export class NetworkClient {
     return () => {
       const index = this.dugSpotListeners.indexOf(listener);
       if (index !== -1) this.dugSpotListeners.splice(index, 1);
+    };
+  }
+
+  /**
+   * Gets all treasure chests from cached message state
+   */
+  getTreasureChests(): Array<{ id: string; x: number; y: number; active: boolean; pushedBy: string }> {
+    return this.treasureChests;
+  }
+
+  /**
+   * Subscribe to treasure chest state updates
+   */
+  onTreasureChests(listener: (chests: Array<{ id: string; x: number; y: number; active: boolean; pushedBy: string }>) => void): () => void {
+    this.treasureChestListeners.push(listener);
+    // Notify immediately if we have cached data
+    if (this.treasureChests.length > 0) {
+      listener(this.treasureChests);
+    }
+    return () => {
+      const index = this.treasureChestListeners.indexOf(listener);
+      if (index !== -1) this.treasureChestListeners.splice(index, 1);
     };
   }
 }

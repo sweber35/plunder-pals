@@ -2,6 +2,7 @@ import { Schema, type, MapSchema, ArraySchema } from '@colyseus/schema';
 import { PlayerState } from './PlayerState.js';
 import { ShipState } from './ShipState.js';
 import { POIOccupancy } from './POIOccupancy.js';
+import { TreasureChestState } from './TreasureChestState.js';
 
 /**
  * Debug treasure state for revealing treasure locations in debug mode.
@@ -39,4 +40,7 @@ export class RoomState extends Schema {
 
   /** Debug state for development features */
   @type(DebugState) debug = new DebugState();
+
+  /** Treasure chests, keyed by chest ID (typically island ID) */
+  @type({ map: TreasureChestState }) treasureChests = new MapSchema<TreasureChestState>();
 }

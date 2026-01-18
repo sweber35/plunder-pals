@@ -2,13 +2,15 @@ import { Room, Client } from '@colyseus/core';
 import { RoomState, DebugTreasureState } from '../state/RoomState.js';
 import { PlayerState } from '../state/PlayerState.js';
 import { POIOccupancy } from '../state/POIOccupancy.js';
+import { TreasureChestState } from '../state/TreasureChestState.js';
 import { CollisionSystem } from '../sim/collision.js';
 import { LandCollisionSystem } from '../sim/landCollision.js';
 import { stepPlayer, type ShipPose } from '../sim/playerSim.js';
 import { stepShip, type RowingPower } from '../sim/shipSim.js';
 import { resolveShipTerrainCollision } from '../sim/shipTerrainCollision.js';
 import { computeDocking } from '../sim/docking.js';
-import { buildIslandIndex, islandIdAt, type TileCoord } from '../sim/islandIndex.js';
+import { buildIslandIndex, islandIdAt } from '../sim/islandIndex.js';
+import { stepChestPush } from '../sim/chestPushSim.js';
 import type { Vec2, TilemapData, WorldTerrainData, PlayerStateData, DigFailReason } from '@plunder-pals/shared';
 import {
   SERVER_TICK_HZ,
@@ -221,6 +223,13 @@ export class ShipRoom extends Room<RoomState> {
     // Release any POIs occupied by this player
     this.releasePlayerPOIs(client.sessionId);
 
+    // Clean up chest pushing state if player was pushing
+    this.state.treasureChests.forEach((chest) => {
+      if (chest.pushedBy === client.sessionId) {
+        chest.pushedBy = '';
+      }
+    });
+
     // Remove player state
     this.state.players.delete(client.sessionId);
 
@@ -312,10 +321,24 @@ export class ShipRoom extends Room<RoomState> {
     // Check for completed digs
     this.checkCompletedDigs(now);
 
+    // Process chest pushing (before player movement)
+    stepChestPush({
+      players: this.state.players,
+      playerInputs: this.playerInputs,
+      treasureChests: this.state.treasureChests,
+      landCollision: this.landCollisionSystem,
+      dt,
+    });
+
     // Update all players
     this.state.players.forEach((player, sessionId) => {
       // Skip movement if player is digging
       if (this.playerDigStates.has(sessionId)) {
+        return;
+      }
+      
+      // Skip normal movement if player is pushing (handled by stepChestPush)
+      if (player.isPushing) {
         return;
       }
       
@@ -373,9 +396,26 @@ export class ShipRoom extends Room<RoomState> {
         worldY: player.worldY,
         heading: player.heading,
         isDigging: this.playerDigStates.has(sessionId),
+        isPushing: player.isPushing,
+        pushingChestId: player.pushingChestId,
       });
     });
     this.broadcast('players/state', { players: playersData });
+
+    // Broadcast treasure chest state via custom message (workaround for schema sync issue)
+    if (this.state.treasureChests.size > 0) {
+      const chestsData: Array<{ id: string; x: number; y: number; active: boolean; pushedBy: string }> = [];
+      this.state.treasureChests.forEach((chest) => {
+        chestsData.push({
+          id: chest.id,
+          x: chest.x,
+          y: chest.y,
+          active: chest.active,
+          pushedBy: chest.pushedBy,
+        });
+      });
+      this.broadcast('treasure/chestState', { chests: chestsData });
+    }
   }
 
   /**
@@ -785,6 +825,10 @@ export class ShipRoom extends Room<RoomState> {
     if (!alreadyRevealed && tileX === treasure.tileX && tileY === treasure.tileY) {
       // Found the treasure!
       treasure.revealed = true;
+      
+      // Spawn the treasure chest at this location
+      this.spawnTreasureChest(islandId, tileX, tileY);
+      
       client.send('treasure/digResult', {
         tileX,
         tileY,
@@ -807,5 +851,35 @@ export class ShipRoom extends Room<RoomState> {
       this.dugSpots.add(spotKey);
       this.broadcast('treasure/newDugSpot', { tileX, tileY });
     }
+  }
+
+  /**
+   * Spawns a treasure chest at the given tile location.
+   * Only spawns if no chest already exists for this island.
+   */
+  private spawnTreasureChest(islandId: number, tileX: number, tileY: number): void {
+    const chestId = String(islandId);
+    
+    // Don't spawn duplicate chests for the same island
+    if (this.state.treasureChests.has(chestId)) {
+      console.log(`📦 Chest already exists for island ${islandId}, skipping spawn`);
+      return;
+    }
+
+    // Compute world position at tile center
+    const worldX = this.worldTerrain.originX + (tileX + 0.5) * WORLD_TILE_SIZE;
+    const worldY = this.worldTerrain.originY + (tileY + 0.5) * WORLD_TILE_SIZE;
+
+    // Create and add chest state
+    const chest = new TreasureChestState();
+    chest.id = chestId;
+    chest.x = worldX;
+    chest.y = worldY;
+    chest.active = true;
+    chest.pushedBy = '';
+
+    this.state.treasureChests.set(chestId, chest);
+
+    console.log(`📦 Spawned treasure chest for island ${islandId} at world (${worldX.toFixed(1)}, ${worldY.toFixed(1)})`);
   }
 }
