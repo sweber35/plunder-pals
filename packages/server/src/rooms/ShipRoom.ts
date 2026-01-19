@@ -193,6 +193,7 @@ export class ShipRoom extends Room<RoomState> {
       const redCount = teamCounts.get('red') ?? 0;
       const blueCount = teamCounts.get('blue') ?? 0;
       teamId = blueCount < redCount ? 'blue' : 'red';
+      console.log(`⚖️ Balancing teams: Red=${redCount}, Blue=${blueCount} -> Assigning ${teamId}`);
     }
 
     // Find a ship for this team
@@ -376,7 +377,8 @@ export class ShipRoom extends Room<RoomState> {
 
     // Verify helm permission (redundant safety check)
     if (player.teamId !== ship.teamId) {
-      player.mode = 'walk';
+      console.warn(`⚠️ handleRowInput: Security check failed! Player ${player.teamId} on ship ${ship.teamId}. Resetting to walk.`);
+      this.handlePOIRelease(client, `${ship.id}:wheel`);
       return;
     }
 
@@ -605,6 +607,7 @@ export class ShipRoom extends Room<RoomState> {
     }
 
     if (occupancy.occupied) {
+      console.log(`🚫 POI ${poiId} is occupied by ${occupancy.occupiedBy}`);
       client.send('server/poi-denied', { poiId, reason: 'occupied' });
       return;
     }
@@ -620,6 +623,7 @@ export class ShipRoom extends Room<RoomState> {
           const ship = this.state.ships.get(shipId);
 
           if (ship && ship.teamId !== player.teamId) {
+            console.log(`🚫 POI Access Denied: Ship Team ${ship.teamId} != Player Team ${player.teamId}`);
             client.send('server/poi-denied', { poiId, reason: 'enemy_no_helm' });
             return;
           }
