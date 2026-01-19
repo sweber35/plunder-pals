@@ -1,6 +1,7 @@
 import { Container, Graphics } from 'pixi.js';
-import type { TilemapData } from '@plunder-pals/shared';
+import type { TilemapData, POI } from '@plunder-pals/shared';
 import { TILE_SIZE, SHIP_ORIGIN_X, SHIP_ORIGIN_Y } from '@plunder-pals/shared';
+import { POIRenderer } from './POIRenderer';
 
 // Import ship deck data
 import shipDeckData from '../assets/shipDeck.json';
@@ -13,12 +14,17 @@ export class ShipRenderer {
   private container: Container;
   private graphics: Graphics;
   private tilemapData: TilemapData;
+  private poiRenderer: POIRenderer;
 
   constructor() {
     this.tilemapData = shipDeckData.tilemap as TilemapData;
     this.container = new Container();
     this.graphics = new Graphics();
     this.container.addChild(this.graphics);
+
+    // Initialize POI renderer
+    this.poiRenderer = new POIRenderer(shipDeckData.pois as POI[]);
+    this.container.addChild(this.poiRenderer.getContainer());
 
     // Set pivot to ship center for rotation
     this.container.pivot.set(SHIP_ORIGIN_X, SHIP_ORIGIN_Y);

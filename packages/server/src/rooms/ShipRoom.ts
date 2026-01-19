@@ -718,15 +718,9 @@ export class ShipRoom extends Room<RoomState> {
       playerWorldPos = { x: player.worldX, y: player.worldY };
     }
 
-    // Compute boarding POI position based on surface
-    let poiWorldPos: Vec2;
-    if (player.surface === 'ship') {
-      // POI is on ship edge facing shoreline - approximate as ship center for range check
-      poiWorldPos = { x: targetShipPose.x, y: targetShipPose.y };
-    } else {
-      // POI is at shoreline
-      poiWorldPos = { x: targetDocking.shorelineWorldX, y: targetDocking.shorelineWorldY };
-    }
+    // Compute boarding POI position
+    // Whether boarding or disembarking, the interaction point is the shoreline (where the plank lands)
+    let poiWorldPos: Vec2 = { x: targetDocking.shorelineWorldX, y: targetDocking.shorelineWorldY };
 
     const distance = vec2Distance(playerWorldPos, poiWorldPos);
     if (distance > DOCK_INTERACT_RANGE_PX + 64) { // Add some tolerance

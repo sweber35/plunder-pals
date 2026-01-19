@@ -677,6 +677,10 @@ export class HelmScene implements IScene {
         if (this.landPlayerSprites.has(player.id)) {
           this.removeLandPlayerSprite(player.id);
         }
+        // Remove from other-ship sprites if they switched
+        if (this.otherShipPlayerSprites.has(player.id)) {
+          this.removeOtherShipPlayerSprite(player.id);
+        }
       } else if (player.surface === 'land' && this.currentShipId) {
         // Render land players in world layer
         currentPlayerIds.add(player.id);
@@ -704,6 +708,10 @@ export class HelmScene implements IScene {
         if (this.remotePlayerSprites.has(player.id)) {
           this.removeRemotePlayerSprite(player.id);
           ctx.interpolationBuffers.delete(player.id);
+        }
+        // Remove from other-ship sprites if they switched
+        if (this.otherShipPlayerSprites.has(player.id)) {
+          this.removeOtherShipPlayerSprite(player.id);
         }
       } else if (player.surface === 'ship' && player.shipId && player.shipId !== this.currentShipId) {
         // Player is on a DIFFERENT ship - render in world layer using their ship's pose

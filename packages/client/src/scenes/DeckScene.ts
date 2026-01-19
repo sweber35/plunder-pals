@@ -508,6 +508,14 @@ export class DeckScene implements IScene {
           if (sprite) {
             sprite.rotation = player.heading;
           }
+
+          // Cleanup: Remove from land and other-ship sprites if they switched
+          if (this.landPlayerSprites.has(player.id)) {
+            this.removeLandPlayerSprite(player.id);
+          }
+          if (this.otherShipPlayerSprites.has(player.id)) {
+            this.removeOtherShipPlayerSprite(player.id);
+          }
         }
       } else if (player.surface === 'land' && this.currentShipId) {
 
@@ -528,6 +536,15 @@ export class DeckScene implements IScene {
         const sprite = this.landPlayerSprites.get(player.id);
         if (sprite) {
           sprite.rotation = player.heading;
+        }
+
+        // Cleanup: Remove from same-ship and other-ship sprites if they switched
+        if (this.remotePlayerSprites.has(player.id)) {
+          this.removeRemotePlayerSprite(player.id);
+          ctx.interpolationBuffers.delete(player.id);
+        }
+        if (this.otherShipPlayerSprites.has(player.id)) {
+          this.removeOtherShipPlayerSprite(player.id);
         }
       } else if (player.surface === 'ship' && player.shipId && player.shipId !== this.currentShipId) {
         // Players on OTHER ships - render in world layer
@@ -552,10 +569,13 @@ export class DeckScene implements IScene {
           sprite.rotation = player.heading;
         }
 
-        // Remove from same-ship sprites if they left our ship
+        // Cleanup: Remove from same-ship and land sprites if they switched
         if (this.remotePlayerSprites.has(player.id)) {
           this.removeRemotePlayerSprite(player.id);
           ctx.interpolationBuffers.delete(player.id);
+        }
+        if (this.landPlayerSprites.has(player.id)) {
+          this.removeLandPlayerSprite(player.id);
         }
       }
     }
