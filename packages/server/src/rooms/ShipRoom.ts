@@ -9,6 +9,7 @@ import { LandCollisionSystem } from '../sim/landCollision.js';
 import { stepPlayer, type ShipPose } from '../sim/playerSim.js';
 import { stepShip, type RowingPower } from '../sim/shipSim.js';
 import { resolveShipTerrainCollision } from '../sim/shipTerrainCollision.js';
+import { resolveShipShipCollision } from '../sim/shipShipCollision.js';
 import { computeDocking } from '../sim/docking.js';
 import { buildIslandIndex, islandIdAt } from '../sim/islandIndex.js';
 import { stepChestPush } from '../sim/chestPushSim.js';
@@ -497,8 +498,18 @@ export class ShipRoom extends Room<RoomState> {
       ship.y = collisionResult.resolvedY;
       ship.vx = collisionResult.resolvedVx;
       ship.vy = collisionResult.resolvedVy;
+    });
 
-      // Collect data for broadcast
+    // Resolve Ship-Ship Collisions
+    const shipsArr = Array.from(this.state.ships.values());
+    for (let i = 0; i < shipsArr.length; i++) {
+      for (let j = i + 1; j < shipsArr.length; j++) {
+        resolveShipShipCollision(shipsArr[i], shipsArr[j], dt);
+      }
+    }
+
+    // Collect data for broadcast
+    this.state.ships.forEach((ship) => {
       shipsData.push({
         shipId: ship.id,
         teamId: ship.teamId,
