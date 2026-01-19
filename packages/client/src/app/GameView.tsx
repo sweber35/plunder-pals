@@ -18,7 +18,7 @@ export function GameView({ currentScene, onSceneChange, onNearestPOIChange, game
   const internalContextRef = useRef<GameContext | null>(null);
   const gameContextRef = externalContextRef || internalContextRef;
   const onNearestPOIChangeRef = useRef(onNearestPOIChange);
-  
+
   // Keep the ref updated
   useEffect(() => {
     onNearestPOIChangeRef.current = onNearestPOIChange;
@@ -32,34 +32,34 @@ export function GameView({ currentScene, onSceneChange, onNearestPOIChange, game
 
     const initGame = async () => {
       if (!containerRef.current || !mounted) return;
-      
+
       const ctx = await createGame(containerRef.current);
       if (mounted) {
         gameContextRef.current = ctx;
-        
+
         // Set up scene change listener
         if (onSceneChange) {
           ctx.sceneManager.onSceneChange((sceneName) => {
             onSceneChange(sceneName as 'deck' | 'helm' | 'land');
           });
         }
-        
+
         // Set up POI callback on scenes
         const setupPOICallbacks = () => {
           const deckScene = ctx.sceneManager.getScene('deck') as DeckScene | undefined;
           if (deckScene && onNearestPOIChangeRef.current) {
             deckScene.setOnPOIStateChange(onNearestPOIChangeRef.current);
           }
-          
+
           const landScene = ctx.sceneManager.getScene('land') as LandScene | undefined;
           if (landScene && onNearestPOIChangeRef.current) {
             landScene.setOnPOIStateChange(onNearestPOIChangeRef.current);
           }
         };
-        
+
         // Set up immediately
         setupPOICallbacks();
-        
+
         // Also set up when scene changes
         ctx.sceneManager.onSceneChange((sceneName) => {
           if (sceneName === 'deck' || sceneName === 'land') {
@@ -68,13 +68,26 @@ export function GameView({ currentScene, onSceneChange, onNearestPOIChange, game
         });
 
         // Set up player state listener for automatic scene switching
+        // Track last manual scene change to avoid fighting with auto-switch
+        let lastManualSceneChange = 0;
+        const MANUAL_SWITCH_DEBOUNCE_MS = 500;
+
+        ctx.sceneManager.onSceneChange(() => {
+          lastManualSceneChange = Date.now();
+        });
+
         if (ctx.netClient) {
           ctx.netClient.onPlayersState((players) => {
             const localPlayer = players.find(p => p.id === ctx.localPlayerId);
             if (!localPlayer) return;
 
+            // Skip auto-switching if scene was manually changed recently
+            if (Date.now() - lastManualSceneChange < MANUAL_SWITCH_DEBOUNCE_MS) {
+              return;
+            }
+
             const currentSceneName = ctx.sceneManager.getCurrentScene()?.name;
-            
+
             // Determine target scene based on player state
             let targetScene: string;
             if (localPlayer.mode === 'helm') {

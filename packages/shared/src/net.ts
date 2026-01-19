@@ -24,6 +24,9 @@ export type PlayerStateData = {
   id: string;
   mode: 'walk' | 'helm';
   surface: 'ship' | 'land';
+  shipId?: string;
+  teamId?: string;
+  homeShipId?: string;
   deckX: number;
   deckY: number;
   worldX: number;

@@ -30,9 +30,9 @@ export function stepPlayer(
   dt: number,
   deckCollision: CollisionSystem,
   landCollision: LandCollisionSystem | null,
-  shipPose: ShipPose
+  shipPose?: ShipPose
 ): void {
-  if (player.surface === 'ship') {
+  if (player.surface === 'ship' && shipPose) {
     stepPlayerOnShip(player, input, dt, deckCollision, shipPose);
   } else {
     stepPlayerOnLand(player, input, dt, landCollision);

@@ -7,7 +7,16 @@ import { Schema, type } from '@colyseus/schema';
 export class PlayerState extends Schema {
   /** Player's unique session ID */
   @type('string') id: string = '';
+  /** Player's team ID ('red' or 'blue') */
+  @type('string') teamId: string = '';
 
+  /** ID of the player's home ship */
+  @type('string') homeShipId: string = '';
+
+  /** ID of the current ship the player is on (if surface is 'ship') */
+  @type('string') shipId: string = '';
+
+  /** Player's current surface: 'ship' for on deck, 'land' for on island */
   /** Player's current surface: 'ship' for on deck, 'land' for on island */
   @type('string') surface: 'ship' | 'land' = 'ship';
 

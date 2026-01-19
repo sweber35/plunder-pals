@@ -5,13 +5,14 @@ import type { POI } from '@plunder-pals/shared';
 import type { GameContext } from '../game/GameContext';
 import { DeckScene } from '../scenes/DeckScene';
 import { LandScene } from '../scenes/LandScene';
+import { HelmScene } from '../scenes/HelmScene';
 import type { RuntimePOI } from '../input/POIProximityDetector';
 
 /**
  * Detects if the current device is running iOS
  */
 function isIOS(): boolean {
-  return /iPad|iPhone|iPod/.test(navigator.userAgent) || 
+  return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 
@@ -50,7 +51,7 @@ export function App() {
       if (!document.fullscreenElement) {
         await document.documentElement.requestFullscreen();
         setIsFullscreen(true);
-        
+
         // Lock screen orientation to landscape if supported
         if (screen.orientation && 'lock' in screen.orientation) {
           try {
@@ -97,10 +98,20 @@ export function App() {
   }, [currentScene]);
 
   const handleReturnToDeck = useCallback(() => {
+    console.log('🔙 handleReturnToDeck called');
     const ctx = gameContextRef.current;
-    if (!ctx?.netClient) return;
+    if (!ctx?.netClient) {
+      console.log('🔙 No ctx or netClient, aborting');
+      return;
+    }
 
-    ctx.netClient.sendPOIRelease('wheel');
+    // Get current ship ID from helm scene to build ship-scoped POI key
+    const helmScene = ctx.sceneManager.getScene('helm') as HelmScene | undefined;
+    const shipId = helmScene?.getCurrentShipId();
+    const poiId = shipId ? `${shipId}:wheel` : 'wheel';
+    console.log(`🔙 Releasing POI: ${poiId}`);
+
+    ctx.netClient.sendPOIRelease(poiId);
     ctx.sceneManager.setScene('deck');
   }, []);
 
@@ -136,20 +147,20 @@ export function App() {
     landScene.setOnDigStart((data) => {
       setIsDigging(true);
       setDigProgress(0);
-      
+
       const startTime = Date.now();
       const endTime = startTime + data.durationMs;
-      
+
       const updateProgress = () => {
         const now = Date.now();
         const progress = Math.min(1, (now - startTime) / data.durationMs);
         setDigProgress(progress);
-        
+
         if (now < endTime) {
           digTimerRef.current = requestAnimationFrame(updateProgress);
         }
       };
-      
+
       digTimerRef.current = requestAnimationFrame(updateProgress);
     });
 
@@ -176,12 +187,12 @@ export function App() {
   // Get the action text for the current POI
   const getActionText = useCallback(() => {
     if (!nearestPOI) return '';
-    
+
     // Check if it's a runtime POI with custom action text
     if (poiActionText) {
       return poiActionText;
     }
-    
+
     // Fall back to standard POI action text
     return POI_ACTION_TEXT[nearestPOI.kind] || 'Interact';
   }, [nearestPOI, poiActionText]);
@@ -245,7 +256,7 @@ export function App() {
         onNearestPOIChange={handleNearestPOIChange}
         gameContextRef={gameContextRef}
       />
-      
+
       {/* iOS Add to Home Screen Prompt */}
       {showIOSPrompt && (
         <div
@@ -300,7 +311,7 @@ export function App() {
           </div>
         </div>
       )}
-      
+
       {/* UI Overlay */}
       <div
         style={{

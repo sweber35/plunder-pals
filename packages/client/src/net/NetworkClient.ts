@@ -16,6 +16,8 @@ export interface PlayerStateData {
 }
 
 export interface ShipStateData {
+  id: string;
+  teamId: string;
   x: number;
   y: number;
   heading: number;
@@ -65,11 +67,9 @@ export class NetworkClient {
   private pendingMove: Vec2 | null = null;
   private pendingRow: { left: number; right: number } | null = null;
 
-  // Ship state from custom messages (workaround for nested schema sync)
-  private shipState: { x: number; y: number; heading: number; vx: number; vy: number } = {
-    x: 0, y: 0, heading: 0, vx: 0, vy: 0
-  };
-  private shipStateListeners: Array<(state: typeof this.shipState) => void> = [];
+  // Ships state from custom messages (workaround for nested schema sync)
+  private shipsState: Array<{ shipId: string; teamId: string; x: number; y: number; heading: number; vx: number; vy: number }> = [];
+  private shipsStateListeners: Array<(state: typeof this.shipsState) => void> = [];
 
   // POI message listeners
   private poiStatusListeners: Array<(status: { poiId: string; occupied: boolean; occupiedBy: string | null }) => void> = [];
@@ -77,7 +77,7 @@ export class NetworkClient {
   private poiDeniedListeners: Array<(poiId: string, reason: string) => void> = [];
 
   // Players state listeners (custom message workaround for schema sync)
-  private playersStateListeners: Array<(players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; isDigging?: boolean; isPushing?: boolean }>) => void> = [];
+  private playersStateListeners: Array<(players: Array<{ id: string; teamId: string; homeShipId: string; shipId: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; isDigging?: boolean; isPushing?: boolean; pushingChestId?: string }>) => void> = [];
 
   // Treasure dig result listeners
   private digResultListeners: Array<(result: { tileX: number; tileY: number; success: boolean; reason?: DigFailReason }) => void> = [];
@@ -136,12 +136,12 @@ export class NetworkClient {
       console.log(`👋 Welcome! Your ID: ${message.yourId}, Server time: ${message.serverTime}`);
     });
 
-    // Listen for ship state updates (workaround for nested schema sync issue)
-    this.room.onMessage('ship/state', (data: { x: number; y: number; heading: number; vx: number; vy: number }) => {
-      this.shipState = data;
+    // Listen for ships state updates (workaround for nested schema sync issue)
+    this.room.onMessage('ships/state', (data: { ships: Array<{ shipId: string; teamId: string; x: number; y: number; heading: number; vx: number; vy: number }> }) => {
+      this.shipsState = data.ships;
       // Notify all listeners
-      for (const listener of this.shipStateListeners) {
-        listener(data);
+      for (const listener of this.shipsStateListeners) {
+        listener(data.ships);
       }
     });
 
@@ -167,7 +167,7 @@ export class NetworkClient {
     });
 
     // Listen for players state updates (workaround for schema sync issue)
-    this.room.onMessage('players/state', (data: { players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; isDigging?: boolean; isPushing?: boolean }> }) => {
+    this.room.onMessage('players/state', (data: { players: Array<{ id: string; teamId: string; homeShipId: string; shipId: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; isDigging?: boolean; isPushing?: boolean; pushingChestId?: string }> }) => {
       for (const listener of this.playersStateListeners) {
         listener(data.players);
       }
@@ -341,23 +341,23 @@ export class NetworkClient {
   }
 
   /**
-   * Gets the current ship state.
+   * Gets the current ships state.
    */
-  getShipState(): { x: number; y: number; heading: number; vx: number; vy: number } {
-    return this.shipState;
+  getShipsState(): Array<{ shipId: string; teamId: string; x: number; y: number; heading: number; vx: number; vy: number }> {
+    return this.shipsState;
   }
 
   /**
-   * Subscribes to ship state updates.
-   * @param listener - Callback function called when ship state changes
+   * Subscribes to ships state updates.
+   * @param listener - Callback function called when ships state changes
    * @returns Unsubscribe function
    */
-  onShipState(listener: (state: { x: number; y: number; heading: number; vx: number; vy: number }) => void): () => void {
-    this.shipStateListeners.push(listener);
+  onShipsState(listener: (state: Array<{ shipId: string; teamId: string; x: number; y: number; heading: number; vx: number; vy: number }>) => void): () => void {
+    this.shipsStateListeners.push(listener);
     return () => {
-      const index = this.shipStateListeners.indexOf(listener);
+      const index = this.shipsStateListeners.indexOf(listener);
       if (index !== -1) {
-        this.shipStateListeners.splice(index, 1);
+        this.shipsStateListeners.splice(index, 1);
       }
     };
   }
@@ -416,7 +416,7 @@ export class NetworkClient {
   /**
    * Subscribe to players state updates (custom message workaround for schema sync)
    */
-  onPlayersState(listener: (players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; isDigging?: boolean; isPushing?: boolean }>) => void): () => void {
+  onPlayersState(listener: (players: Array<{ id: string; teamId: string; homeShipId: string; shipId: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; isDigging?: boolean; isPushing?: boolean; pushingChestId?: string }>) => void): () => void {
     this.playersStateListeners.push(listener);
     return () => {
       const index = this.playersStateListeners.indexOf(listener);

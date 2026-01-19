@@ -9,10 +9,11 @@ import { FloatingJoystick, type ActivationZone } from '../input/FloatingJoystick
 import { POIProximityDetector, type RuntimePOI } from '../input/POIProximityDetector';
 import { InterpolationBuffer } from '../net/InterpolationBuffer';
 import type { WorldData, Vec2, POI } from '@plunder-pals/shared';
-import { PLAYER_SPEED, PLAYER_RADIUS, TILE_SIZE, SNAP_THRESHOLD, INTERP_DELAY_MS, worldTerrain } from '@plunder-pals/shared';
+import { PLAYER_SPEED, PLAYER_RADIUS, TILE_SIZE, SNAP_THRESHOLD, INTERP_DELAY_MS, worldTerrain, deckToWorld } from '@plunder-pals/shared';
 import { OceanRenderer } from '../world/OceanRenderer';
 import { WorldTerrainRenderer } from '../world/WorldTerrainRenderer';
 import { TreasureChestRenderer } from '../world/TreasureChestRenderer';
+import { ShipRenderer } from '../world/ShipRenderer';
 import { applyWorldCamera, type ShipPose } from '../world/ShipCamera';
 import { computeBoardingPOI } from '../world/BoardingPOI';
 
@@ -70,6 +71,7 @@ export class DeckScene implements IScene {
   private shipSnapshots: ShipSnapshot[] = [];
   private readonly maxSnapshots = 10;
   private renderedShip: ShipPose = { x: 0, y: 0, heading: 0 };
+  private currentShipId: string | null = null;
   private unsubscribeShipState: (() => void) | null = null;
 
   // Player movement
@@ -84,10 +86,20 @@ export class DeckScene implements IScene {
   // Debug zone overlay
   private debugZoneOverlay: Graphics | null = null;
 
-  // Remote players
+  // Remote players on same ship (deck coords)
   private remotePlayerSprites: Map<string, Graphics> = new Map();
+  // Players on land (world coords)
   private landPlayerSprites: Map<string, Graphics> = new Map();
   private landPlayerBuffers: Map<string, InterpolationBuffer> = new Map();
+  // Players on OTHER ships (deck coords, transformed to world using their ship's pose)
+  private otherShipPlayerSprites: Map<string, Graphics> = new Map();
+  private otherShipPlayerBuffers: Map<string, { buffer: InterpolationBuffer; shipId: string; latestHeading: number }> = new Map();
+  // All ship poses (for cross-ship rendering)
+  private allShipPoses: Map<string, ShipPose> = new Map();
+  // Ship renderers for OTHER ships (rendered in world layer)
+  private otherShipRenderers: Map<string, ShipRenderer> = new Map();
+  // Snapshots for OTHER ships (for interpolation)
+  private otherShipSnapshots: Map<string, ShipSnapshot[]> = new Map();
   private playersContainer: Container | null = null;
 
   // Server reconciliation
@@ -116,7 +128,7 @@ export class DeckScene implements IScene {
   enter(ctx: GameContext, _params?: unknown): void {
     // Load world data from hardcoded JSON
     const worldData: WorldData = shipDeckData as WorldData;
-    
+
     // Store world data in context for other systems to use
     ctx.worldData = worldData;
 
@@ -229,13 +241,57 @@ export class DeckScene implements IScene {
       this.processPlayersFromMessage(ctx, players);
     });
 
-    // Subscribe to ship state updates for world layer transform
+    // Subscribe to ships state updates for world layer transform
     this.renderedShip = { x: 0, y: 0, heading: 0 };
     this.pushShipSnapshot(0, 0, 0);
-    
-    this.unsubscribeShipState = ctx.netClient.onShipState((data) => {
-      const { x, y, heading } = data;
-      
+
+    this.unsubscribeShipState = ctx.netClient.onShipsState((ships) => {
+      // Track which ships we see this update
+      const seenShipIds = new Set<string>();
+
+      // Cache all ship poses for cross-ship rendering
+      ships.forEach(s => {
+        this.allShipPoses.set(s.shipId, { x: s.x, y: s.y, heading: s.heading });
+        seenShipIds.add(s.shipId);
+
+        // Handle other ships (not our current ship)
+        if (s.shipId !== this.currentShipId && this.worldLayer) {
+          // Create renderer if it doesn't exist
+          if (!this.otherShipRenderers.has(s.shipId)) {
+            const shipRenderer = new ShipRenderer();
+            this.worldLayer.addChild(shipRenderer.displayObject);
+            this.otherShipRenderers.set(s.shipId, shipRenderer);
+            this.otherShipSnapshots.set(s.shipId, []);
+          }
+
+          // Push snapshot for interpolation
+          const snapshots = this.otherShipSnapshots.get(s.shipId);
+          if (snapshots) {
+            snapshots.push({ x: s.x, y: s.y, heading: s.heading, timestamp: Date.now() });
+            while (snapshots.length > this.maxSnapshots) {
+              snapshots.shift();
+            }
+          }
+        }
+      });
+
+      // Remove renderers and snapshots for ships that no longer exist
+      this.otherShipRenderers.forEach((renderer, shipId) => {
+        if (!seenShipIds.has(shipId) || shipId === this.currentShipId) {
+          renderer.destroy();
+          this.otherShipRenderers.delete(shipId);
+          this.otherShipSnapshots.delete(shipId);
+        }
+      });
+
+      // Find our current ship for camera
+      if (!this.currentShipId) return;
+
+      const ship = ships.find(s => s.shipId === this.currentShipId);
+      if (!ship) return;
+
+      const { x, y, heading } = ship;
+
       // Only push if values are valid and changed
       if (!isNaN(x) && !isNaN(y) && !isNaN(heading)) {
         const last = this.shipSnapshots[this.shipSnapshots.length - 1];
@@ -282,7 +338,7 @@ export class DeckScene implements IScene {
     // Find the two snapshots that bracket renderTime
     for (let i = 0; i < this.shipSnapshots.length - 1; i++) {
       if (this.shipSnapshots[i].timestamp <= renderTime &&
-          this.shipSnapshots[i + 1].timestamp >= renderTime) {
+        this.shipSnapshots[i + 1].timestamp >= renderTime) {
         older = this.shipSnapshots[i];
         newer = this.shipSnapshots[i + 1];
         break;
@@ -297,7 +353,7 @@ export class DeckScene implements IScene {
 
       this.renderedShip.x = older.x + (newer.x - older.x) * t;
       this.renderedShip.y = older.y + (newer.y - older.y) * t;
-      
+
       // Interpolate heading with proper angle wrapping
       let headingDiff = newer.heading - older.heading;
       if (headingDiff > Math.PI) headingDiff -= Math.PI * 2;
@@ -308,23 +364,23 @@ export class DeckScene implements IScene {
       const len = this.shipSnapshots.length;
       const latest = this.shipSnapshots[len - 1];
       const prev = this.shipSnapshots[len - 2];
-      
+
       // Calculate velocity from the last two snapshots
       const dt = (latest.timestamp - prev.timestamp) / 1000;
       if (dt > 0 && dt < 0.5) {
         const vx = (latest.x - prev.x) / dt;
         const vy = (latest.y - prev.y) / dt;
-        
+
         // Heading velocity with angle wrapping
         let headingDiff = latest.heading - prev.heading;
         if (headingDiff > Math.PI) headingDiff -= Math.PI * 2;
         if (headingDiff < -Math.PI) headingDiff += Math.PI * 2;
         const vHeading = headingDiff / dt;
-        
+
         // Extrapolate from latest snapshot to renderTime
         const extrapolateTime = (renderTime - latest.timestamp) / 1000;
         const clampedExtrapolate = Math.max(-0.2, Math.min(0.2, extrapolateTime));
-        
+
         this.renderedShip.x = latest.x + vx * clampedExtrapolate;
         this.renderedShip.y = latest.y + vy * clampedExtrapolate;
         this.renderedShip.heading = latest.heading + vHeading * clampedExtrapolate;
@@ -334,82 +390,176 @@ export class DeckScene implements IScene {
       }
     }
   }
-  
+
+  /**
+   * Updates interpolation for other ships (rendered in world layer)
+   */
+  private updateOtherShipsInterpolation(): void {
+    const renderTime = Date.now() - INTERP_DELAY_MS;
+
+    this.otherShipRenderers.forEach((renderer, shipId) => {
+      const snapshots = this.otherShipSnapshots.get(shipId);
+      if (!snapshots || snapshots.length === 0) return;
+
+      if (snapshots.length < 2) {
+        const s = snapshots[0];
+        renderer.update(s.x, s.y, s.heading);
+        return;
+      }
+
+      // Find bracketing snapshots
+      let older: ShipSnapshot | null = null;
+      let newer: ShipSnapshot | null = null;
+
+      for (let i = 1; i < snapshots.length; i++) {
+        if (snapshots[i].timestamp >= renderTime) {
+          older = snapshots[i - 1];
+          newer = snapshots[i];
+          break;
+        }
+      }
+
+      if (older && newer) {
+        // Interpolate between snapshots
+        const t = (renderTime - older.timestamp) / (newer.timestamp - older.timestamp);
+        const clampedT = Math.max(0, Math.min(1, t));
+
+        const x = older.x + (newer.x - older.x) * clampedT;
+        const y = older.y + (newer.y - older.y) * clampedT;
+
+        // Interpolate heading with angle wrapping
+        let headingDiff = newer.heading - older.heading;
+        if (headingDiff > Math.PI) headingDiff -= Math.PI * 2;
+        if (headingDiff < -Math.PI) headingDiff += Math.PI * 2;
+        const heading = older.heading + headingDiff * clampedT;
+
+        renderer.update(x, y, heading);
+      } else {
+        // Extrapolate from latest snapshot
+        const latest = snapshots[snapshots.length - 1];
+        const prev = snapshots[snapshots.length - 2];
+        const dt = (latest.timestamp - prev.timestamp) / 1000;
+
+        if (dt > 0 && dt < 0.5) {
+          const vx = (latest.x - prev.x) / dt;
+          const vy = (latest.y - prev.y) / dt;
+
+          let headingDiff = latest.heading - prev.heading;
+          if (headingDiff > Math.PI) headingDiff -= Math.PI * 2;
+          if (headingDiff < -Math.PI) headingDiff += Math.PI * 2;
+          const vHeading = headingDiff / dt;
+
+          const extrapolateTime = (renderTime - latest.timestamp) / 1000;
+          const clampedExtrapolate = Math.max(-0.2, Math.min(0.2, extrapolateTime));
+
+          renderer.update(
+            latest.x + vx * clampedExtrapolate,
+            latest.y + vy * clampedExtrapolate,
+            latest.heading + vHeading * clampedExtrapolate
+          );
+        } else {
+          renderer.update(latest.x, latest.y, latest.heading);
+        }
+      }
+    });
+  }
+
   /**
    * Process players from custom message
    */
-  private processPlayersFromMessage(ctx: GameContext, players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string }>): void {
+  private processPlayersFromMessage(ctx: GameContext, players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; shipId?: string }>): void {
     const currentPlayerIds = new Set<string>();
-    
+
+    // First pass: find local player to determine current ship
+    const localPlayer = players.find(p => p.id === ctx.localPlayerId);
+    if (localPlayer && localPlayer.shipId) {
+      if (this.currentShipId !== localPlayer.shipId) {
+        console.log(`📍 DeckScene: Anchoring to ship ${localPlayer.shipId}`);
+        this.currentShipId = localPlayer.shipId;
+        this.shipSnapshots = [];
+      }
+    }
+
     for (const player of players) {
-      currentPlayerIds.add(player.id);
-      
-      if (player.id === ctx.localPlayerId) {
-        // Update local player position from server (reconciliation)
-        // Only update if player is on ship
-        if (this.localPlayerSprite && player.surface === 'ship') {
-          this.handleServerPositionUpdate({ x: player.deckX, y: player.deckY });
-        }
-      } else {
-        // Handle remote players on ship
-        if (player.surface === 'ship') {
+      // If player is on THIS ship:
+      if (player.surface === 'ship' && player.shipId === this.currentShipId) {
+        currentPlayerIds.add(player.id);
+
+        if (player.id === ctx.localPlayerId) {
+          // Update local player position from server (reconciliation)
+          if (this.localPlayerSprite) {
+            this.handleServerPositionUpdate({ x: player.deckX, y: player.deckY });
+          }
+        } else {
+          // Handle remote players on same ship
           if (!this.remotePlayerSprites.has(player.id)) {
-            // Create sprite for new remote player
-            console.log(`📍 processPlayersFromMessage: Creating sprite for remote player ${player.id} at (${player.deckX}, ${player.deckY})`);
             this.createRemotePlayerSprite(player.id);
-            
-            // Create interpolation buffer
             const buffer = new InterpolationBuffer();
             buffer.push(player.deckX, player.deckY, Date.now());
             ctx.interpolationBuffers.set(player.id, buffer);
           } else {
-            // Update existing remote player's interpolation buffer
             const buf = ctx.interpolationBuffers.get(player.id);
             if (buf) {
               buf.push(player.deckX, player.deckY, Date.now());
             }
           }
-          
-          // Update remote player rotation directly (no interpolation needed for heading)
+
           const sprite = this.remotePlayerSprites.get(player.id);
           if (sprite) {
             sprite.rotation = player.heading;
           }
+        }
+      } else if (player.surface === 'land' && this.currentShipId) {
 
-          // Remove from land sprites if they switched surfaces
-          if (this.landPlayerSprites.has(player.id)) {
-            this.removeLandPlayerSprite(player.id);
-          }
-        } else if (player.surface === 'land') {
-          // Handle players on land (render in world layer at world coordinates)
-          if (!this.landPlayerSprites.has(player.id)) {
-            this.createLandPlayerSprite(player.id);
-            // Create interpolation buffer for smooth movement
-            const buffer = new InterpolationBuffer();
-            buffer.push(player.worldX, player.worldY, Date.now());
-            this.landPlayerBuffers.set(player.id, buffer);
-          } else {
-            // Update interpolation buffer
-            const buf = this.landPlayerBuffers.get(player.id);
-            if (buf) {
-              buf.push(player.worldX, player.worldY, Date.now());
-            }
-          }
+        currentPlayerIds.add(player.id);
 
-          const sprite = this.landPlayerSprites.get(player.id);
-          if (sprite) {
-            sprite.rotation = player.heading;
+        if (!this.landPlayerSprites.has(player.id)) {
+          this.createLandPlayerSprite(player.id);
+          const buffer = new InterpolationBuffer();
+          buffer.push(player.worldX, player.worldY, Date.now());
+          this.landPlayerBuffers.set(player.id, buffer);
+        } else {
+          const buf = this.landPlayerBuffers.get(player.id);
+          if (buf) {
+            buf.push(player.worldX, player.worldY, Date.now());
           }
+        }
 
-          // Remove from ship sprites if they switched surfaces
-          if (this.remotePlayerSprites.has(player.id)) {
-            this.removeRemotePlayerSprite(player.id);
-            ctx.interpolationBuffers.delete(player.id);
+        const sprite = this.landPlayerSprites.get(player.id);
+        if (sprite) {
+          sprite.rotation = player.heading;
+        }
+      } else if (player.surface === 'ship' && player.shipId && player.shipId !== this.currentShipId) {
+        // Players on OTHER ships - render in world layer
+        currentPlayerIds.add(player.id);
+
+        if (!this.otherShipPlayerSprites.has(player.id)) {
+          this.createOtherShipPlayerSprite(player.id);
+          const buffer = new InterpolationBuffer();
+          buffer.push(player.deckX, player.deckY, Date.now());
+          this.otherShipPlayerBuffers.set(player.id, { buffer, shipId: player.shipId, latestHeading: player.heading });
+        } else {
+          const data = this.otherShipPlayerBuffers.get(player.id);
+          if (data) {
+            data.buffer.push(player.deckX, player.deckY, Date.now());
+            data.shipId = player.shipId; // Update in case they switched ships
+            data.latestHeading = player.heading;
           }
+        }
+
+        const sprite = this.otherShipPlayerSprites.get(player.id);
+        if (sprite) {
+          sprite.rotation = player.heading;
+        }
+
+        // Remove from same-ship sprites if they left our ship
+        if (this.remotePlayerSprites.has(player.id)) {
+          this.removeRemotePlayerSprite(player.id);
+          ctx.interpolationBuffers.delete(player.id);
         }
       }
     }
-    
+
     // Remove sprites for players no longer in state
     this.remotePlayerSprites.forEach((_, sessionId) => {
       if (!currentPlayerIds.has(sessionId)) {
@@ -422,6 +572,12 @@ export class DeckScene implements IScene {
     this.landPlayerSprites.forEach((_, sessionId) => {
       if (!currentPlayerIds.has(sessionId)) {
         this.removeLandPlayerSprite(sessionId);
+      }
+    });
+
+    this.otherShipPlayerSprites.forEach((_, sessionId) => {
+      if (!currentPlayerIds.has(sessionId)) {
+        this.removeOtherShipPlayerSprite(sessionId);
       }
     });
   }
@@ -440,7 +596,7 @@ export class DeckScene implements IScene {
         this.occupiedPOIs.delete(status.poiId);
       }
       this.poiProximity?.setOccupiedPOIs(this.occupiedPOIs);
-      
+
       // Update highlight if this affects the current nearest POI
       if (this.currentNearestPOI?.id === status.poiId) {
         this.poiHighlight?.setHighlightedPOI(this.currentNearestPOI, status.occupied);
@@ -450,7 +606,7 @@ export class DeckScene implements IScene {
 
     // Listen for POI granted (transition to helm)
     this.unsubscribePOIGranted = ctx.netClient.onPOIGranted((poiId) => {
-      if (poiId === 'wheel') {
+      if (poiId.endsWith(':wheel') || poiId === 'wheel') {
         ctx.sceneManager.setScene('helm');
       }
     });
@@ -529,6 +685,17 @@ export class DeckScene implements IScene {
     this.landPlayerSprites.clear();
     this.landPlayerBuffers.clear();
 
+    // Clean up other-ship player sprites
+    this.otherShipPlayerSprites.forEach((sprite) => sprite.destroy());
+    this.otherShipPlayerSprites.clear();
+    this.otherShipPlayerBuffers.clear();
+    this.allShipPoses.clear();
+
+    // Clean up other ship renderers
+    this.otherShipRenderers.forEach((renderer) => renderer.destroy());
+    this.otherShipRenderers.clear();
+    this.otherShipSnapshots.clear();
+
     // Clean up players container
     if (this.playersContainer) {
       this.playersContainer.destroy();
@@ -595,6 +762,9 @@ export class DeckScene implements IScene {
     // Update ship interpolation for world layer
     this.updateShipInterpolation();
 
+    // Update other ships interpolation
+    this.updateOtherShipsInterpolation();
+
     // Update boarding POI
     this.updateBoardingPOI();
 
@@ -646,7 +816,10 @@ export class DeckScene implements IScene {
    * Updates POI proximity detection and highlight
    */
   private updatePOIProximity(_ctx: GameContext): void {
-    if (!this.poiProximity) return;
+    if (!this.poiProximity) {
+      console.warn('🚨 POI proximity detector is null!');
+      return;
+    }
 
     const state = this.poiProximity.detect(this.localPlayerPosition);
 
@@ -683,7 +856,7 @@ export class DeckScene implements IScene {
     const state = this.joystick.getState();
     const isJoystickActive = state.active;
     const isMoving = state.active && (state.vec.x !== 0 || state.vec.y !== 0);
-    
+
     // Send input to server only when:
     // 1. Player is actively moving, OR
     // 2. Joystick was just released (send one zero input to stop)
@@ -695,10 +868,10 @@ export class DeckScene implements IScene {
         ctx.netClient.sendMove({ x: 0, y: 0 });
       }
     }
-    
+
     // Track joystick active state (not just moving) for next frame
     this.wasJoystickActive = isJoystickActive;
-    
+
     if (isMoving) {
       // Calculate movement delta
       const moveX = state.vec.x * PLAYER_SPEED * dt;
@@ -755,7 +928,7 @@ export class DeckScene implements IScene {
 
     // Lerp toward target
     const lerpFactor = Math.min(1, RECONCILE_LERP_SPEED * dt);
-    
+
     this.localPlayerPosition.x += (this.serverPositionTarget.x - this.localPlayerPosition.x) * lerpFactor;
     this.localPlayerPosition.y += (this.serverPositionTarget.y - this.localPlayerPosition.y) * lerpFactor;
 
@@ -798,6 +971,30 @@ export class DeckScene implements IScene {
         sprite.y = pos.y;
       }
     });
+
+    // Update other-ship players - interpolate deck coords then transform to world
+    this.otherShipPlayerBuffers.forEach((data, playerId) => {
+      const sprite = this.otherShipPlayerSprites.get(playerId);
+      if (!sprite) return;
+
+      const deckPos = data.buffer.getInterpolatedPosition(renderTime);
+      if (deckPos && data.shipId) {
+        const shipPose = this.allShipPoses.get(data.shipId);
+        if (shipPose) {
+          const worldPos = deckToWorld(
+            deckPos.x,
+            deckPos.y,
+            shipPose.x,
+            shipPose.y,
+            shipPose.heading
+          );
+          sprite.x = worldPos.x;
+          sprite.y = worldPos.y;
+          // Apply rotation: player heading (deck relative) + ship heading (world relative)
+          sprite.rotation = data.latestHeading + shipPose.heading;
+        }
+      }
+    });
   }
 
   /**
@@ -807,7 +1004,7 @@ export class DeckScene implements IScene {
     if (this.remotePlayerSprites.has(playerId) || !this.playersContainer) return;
 
     const sprite = new Graphics();
-    
+
     // Draw remote player circle (different color from local)
     sprite.circle(0, 0, PLAYER_RADIUS);
     sprite.fill({ color: 0xFF6600 }); // Orange for remote players
@@ -870,6 +1067,42 @@ export class DeckScene implements IScene {
       this.landPlayerSprites.delete(playerId);
     }
     this.landPlayerBuffers.delete(playerId);
+  }
+
+  /**
+   * Creates a sprite for a player on another ship (rendered in world layer)
+   */
+  private createOtherShipPlayerSprite(playerId: string): void {
+    if (this.otherShipPlayerSprites.has(playerId) || !this.worldLayer) return;
+
+    const sprite = new Graphics();
+
+    // Purple for players on other ships
+    sprite.circle(0, 0, PLAYER_RADIUS);
+    sprite.fill({ color: 0x9900FF });
+    sprite.stroke({ color: 0x6600AA, width: 2 });
+
+    sprite.poly([
+      { x: 0, y: -PLAYER_RADIUS - 4 },
+      { x: -4, y: -PLAYER_RADIUS + 2 },
+      { x: 4, y: -PLAYER_RADIUS + 2 },
+    ]);
+    sprite.fill({ color: 0x9900FF });
+
+    this.worldLayer.addChild(sprite);
+    this.otherShipPlayerSprites.set(playerId, sprite);
+  }
+
+  /**
+   * Removes an other-ship player sprite
+   */
+  private removeOtherShipPlayerSprite(playerId: string): void {
+    const sprite = this.otherShipPlayerSprites.get(playerId);
+    if (sprite) {
+      sprite.destroy();
+      this.otherShipPlayerSprites.delete(playerId);
+    }
+    this.otherShipPlayerBuffers.delete(playerId);
   }
 
   /**
@@ -937,10 +1170,10 @@ export class DeckScene implements IScene {
     const dx = current.x - center.x;
     const dy = current.y - center.y;
     const dist = Math.sqrt(dx * dx + dy * dy);
-    
+
     let knobX = current.x;
     let knobY = current.y;
-    
+
     if (dist > maxRadius) {
       // Clamp to circle edge
       knobX = center.x + (dx / dist) * maxRadius;
@@ -975,7 +1208,7 @@ export class DeckScene implements IScene {
 
     // Draw corner markers to make the zone more visible
     const markerSize = 20;
-    
+
     // Top-left corner of zone
     this.debugZoneOverlay.moveTo(zoneX, zoneY + markerSize);
     this.debugZoneOverlay.lineTo(zoneX, zoneY);
@@ -1030,14 +1263,14 @@ export class DeckScene implements IScene {
    */
   private updateJoystickZone(ctx: GameContext): void {
     if (!this.joystick) return;
-    
+
     const zone: ActivationZone = {
       x: 0,
       y: ctx.app.screen.height / 2,
       width: ctx.app.screen.width / 2,
       height: ctx.app.screen.height / 2,
     };
-    
+
     this.joystick.setActivationZone(zone);
   }
 
@@ -1046,17 +1279,17 @@ export class DeckScene implements IScene {
    */
   private initializePlayerPosition(ctx: GameContext, worldData: WorldData): void {
     const localPlayerId = ctx.localPlayerId;
-    
+
     console.log(`📍 initializePlayerPosition: localPlayerId=${localPlayerId}, savedPosition=${DeckScene.savedPlayerPosition ? `(${DeckScene.savedPlayerPosition.x}, ${DeckScene.savedPlayerPosition.y})` : 'null'}`);
-    
+
     // Check if we have a saved position (returning from another scene)
     if (DeckScene.savedPlayerPosition) {
       this.localPlayerPosition = { ...DeckScene.savedPlayerPosition };
       console.log(`📍 Restored player position from saved: (${this.localPlayerPosition.x}, ${this.localPlayerPosition.y})`);
-      
+
       // Clear saved position after using it
       DeckScene.savedPlayerPosition = null;
-      
+
       // Update sprite position
       if (this.localPlayerSprite) {
         this.localPlayerSprite.x = this.localPlayerPosition.x;
@@ -1090,7 +1323,7 @@ export class DeckScene implements IScene {
     if (!this.localPlayerSprite) return;
 
     this.localPlayerSprite.clear();
-    
+
     // Draw player circle
     this.localPlayerSprite.circle(0, 0, PLAYER_RADIUS);
     this.localPlayerSprite.fill({ color: 0x00FF00 }); // Green for local player
@@ -1188,8 +1421,17 @@ export class DeckScene implements IScene {
    */
   interactWithNearestPOI(ctx: GameContext): void {
     if (!this.currentNearestPOI || !ctx.netClient) return;
-    // Boarding POI is non-exclusive, so allow interaction
-    ctx.netClient.sendPOIInteract(this.currentNearestPOI.id);
+
+    let poiId = this.currentNearestPOI.id;
+    console.log(`🎯 Interacting with POI: ${poiId}, currentShipId: ${this.currentShipId}`);
+
+    // For ship-scoped POIs (like wheel), prefix with current ship ID
+    if (poiId === 'wheel' && this.currentShipId) {
+      poiId = `${this.currentShipId}:${poiId}`;
+    }
+
+    console.log(`🎯 Sending POI interact: ${poiId}`);
+    ctx.netClient.sendPOIInteract(poiId);
   }
 
   /**

@@ -2,7 +2,7 @@ import { Container, Graphics, Text } from 'pixi.js';
 import type { IScene } from '../game/SceneManager';
 import type { GameContext } from '../game/GameContext';
 import { RowingGesture } from '../input/RowingGesture';
-import { INTERP_DELAY_MS, PLAYER_RADIUS, worldTerrain } from '@plunder-pals/shared';
+import { INTERP_DELAY_MS, PLAYER_RADIUS, worldTerrain, deckToWorld } from '@plunder-pals/shared';
 import type { WorldData } from '@plunder-pals/shared';
 import { OceanRenderer } from '../world/OceanRenderer';
 import { WorldTerrainRenderer } from '../world/WorldTerrainRenderer';
@@ -11,6 +11,7 @@ import { POIRenderer } from '../world/POIRenderer';
 import { ShipCollisionDebug } from '../world/ShipCollisionDebug';
 import { InterpolationBuffer } from '../net/InterpolationBuffer';
 import { TreasureChestRenderer } from '../world/TreasureChestRenderer';
+import { ShipRenderer } from '../world/ShipRenderer';
 import { applyWorldCamera, type ShipPose } from '../world/ShipCamera';
 
 // Import ship deck data
@@ -49,6 +50,9 @@ export class HelmScene implements IScene {
   private remotePlayerSprites: Map<string, Graphics> = new Map();
   private landPlayerSprites: Map<string, Graphics> = new Map();
   private landPlayerBuffers: Map<string, InterpolationBuffer> = new Map();
+  // Players on OTHER ships (deck coords, transformed to world using their ship's pose)
+  private otherShipPlayerSprites: Map<string, Graphics> = new Map();
+  private otherShipPlayerBuffers: Map<string, { buffer: InterpolationBuffer; shipId: string; latestHeading: number }> = new Map();
   private treasureChestRenderer: TreasureChestRenderer | null = null;
   private label: Text | null = null;
   private coordsLabel: Text | null = null;
@@ -68,12 +72,20 @@ export class HelmScene implements IScene {
 
   // Interpolated ship state for rendering
   private renderedShip: ShipPose = { x: 0, y: 0, heading: 0 };
+  private currentShipId: string | null = null;
 
   // Cleanup function for ship state subscription
   private unsubscribeShipState: (() => void) | null = null;
-  
+
   // Cleanup function for players state subscription
   private unsubscribePlayersState: (() => void) | null = null;
+
+  // Ship renderers for OTHER ships (rendered in world layer)
+  private otherShipRenderers: Map<string, ShipRenderer> = new Map();
+  // Snapshots for OTHER ships (for interpolation)
+  private otherShipSnapshots: Map<string, ShipSnapshot[]> = new Map();
+  // All ship poses (for cross-ship player rendering)
+  private allShipPoses: Map<string, ShipPose> = new Map();
 
   enter(ctx: GameContext, _params?: unknown): void {
     // Create world container for camera transformations
@@ -101,7 +113,7 @@ export class HelmScene implements IScene {
 
     // Load world data and create ship deck renderers
     const worldData: WorldData = shipDeckData as WorldData;
-    
+
     // Create tilemap renderer for ship deck
     this.tilemapRenderer = new TilemapRenderer(worldData.tilemap);
     this.shipContainer.addChild(this.tilemapRenderer.getContainer());
@@ -190,26 +202,26 @@ export class HelmScene implements IScene {
    */
   private updateDebugZoneOverlay(ctx: GameContext): void {
     if (!this.debugZoneOverlay) return;
-    
+
     this.debugZoneOverlay.clear();
-    
+
     const w = ctx.app.screen.width;
     const h = ctx.app.screen.height;
     const halfW = w / 2;
-    
+
     // Draw left zone border (red)
     this.debugZoneOverlay.rect(0, 0, halfW, h);
     this.debugZoneOverlay.stroke({ color: 0xFF0000, width: 3, alpha: 0.7 });
-    
+
     // Draw right zone border (green)
     this.debugZoneOverlay.rect(halfW, 0, halfW, h);
     this.debugZoneOverlay.stroke({ color: 0x00FF00, width: 3, alpha: 0.7 });
-    
+
     // Draw center divider line (yellow)
     this.debugZoneOverlay.moveTo(halfW, 0);
     this.debugZoneOverlay.lineTo(halfW, h);
     this.debugZoneOverlay.stroke({ color: 0xFFFF00, width: 2, alpha: 0.8 });
-    
+
     // Add zone labels
     // Note: We can't easily add text to Graphics, so just use the borders
   }
@@ -267,6 +279,17 @@ export class HelmScene implements IScene {
     }
     // Clear interpolation buffers for remote players
     ctx.interpolationBuffers.clear();
+
+    // Clean up other ship renderers
+    this.otherShipRenderers.forEach((renderer) => renderer.destroy());
+    this.otherShipRenderers.clear();
+    this.otherShipSnapshots.clear();
+    this.allShipPoses.clear();
+
+    // Clean up other ship player sprites
+    this.otherShipPlayerSprites.forEach((sprite) => sprite.destroy());
+    this.otherShipPlayerSprites.clear();
+    this.otherShipPlayerBuffers.clear();
     if (this.shipContainer) {
       this.shipContainer.destroy();
       this.shipContainer = null;
@@ -292,6 +315,9 @@ export class HelmScene implements IScene {
 
     // Update ship interpolation from network
     this.updateShipInterpolation();
+
+    // Update other ships interpolation
+    this.updateOtherShipsInterpolation();
 
     // Update remote players
     this.updateRemotePlayers(ctx);
@@ -349,7 +375,7 @@ export class HelmScene implements IScene {
 
   private setupNetworkListeners(ctx: GameContext): void {
     console.log('HelmScene: Setting up network listeners');
-    
+
     if (!ctx.netClient) {
       this.renderedShip = { x: 0, y: 0, heading: 0 };
       console.log('HelmScene: No network client, using default position');
@@ -359,25 +385,61 @@ export class HelmScene implements IScene {
     // Initialize with default position
     this.renderedShip = { x: 0, y: 0, heading: 0 };
     this.pushShipSnapshot(0, 0, 0);
-    
+
     // Subscribe to ship state updates via NetworkClient
-    this.unsubscribeShipState = ctx.netClient.onShipState((data) => {
-      const { x, y, heading } = data;
-      
-      // Only push if values are valid and changed
-      if (!isNaN(x) && !isNaN(y) && !isNaN(heading)) {
-        const last = this.shipSnapshots[this.shipSnapshots.length - 1];
-        if (!last || x !== last.x || y !== last.y || heading !== last.heading) {
-          this.pushShipSnapshot(x, y, heading);
+    this.unsubscribeShipState = ctx.netClient.onShipsState((ships) => {
+      // Track which ships we see this update
+      const seenShipIds = new Set<string>();
+
+      ships.forEach(s => {
+        seenShipIds.add(s.shipId);
+        this.allShipPoses.set(s.shipId, { x: s.x, y: s.y, heading: s.heading });
+
+        // Handle other ships (not our current ship)
+        if (s.shipId !== this.currentShipId && this.worldContainer) {
+          // Create renderer if it doesn't exist
+          if (!this.otherShipRenderers.has(s.shipId)) {
+            const shipRenderer = new ShipRenderer();
+            this.worldContainer.addChild(shipRenderer.displayObject);
+            this.otherShipRenderers.set(s.shipId, shipRenderer);
+            this.otherShipSnapshots.set(s.shipId, []);
+          }
+
+          // Push snapshot for interpolation
+          const snapshots = this.otherShipSnapshots.get(s.shipId);
+          if (snapshots) {
+            snapshots.push({ x: s.x, y: s.y, heading: s.heading, timestamp: Date.now() });
+            while (snapshots.length > this.maxSnapshots) {
+              snapshots.shift();
+            }
+          }
+        } else if (s.shipId === this.currentShipId) {
+          // Handle our current ship
+          const { x, y, heading } = s;
+          if (!isNaN(x) && !isNaN(y) && !isNaN(heading)) {
+            const last = this.shipSnapshots[this.shipSnapshots.length - 1];
+            if (!last || x !== last.x || y !== last.y || heading !== last.heading) {
+              this.pushShipSnapshot(x, y, heading);
+            }
+          }
         }
-      }
+      });
+
+      // Remove renderers and snapshots for ships that no longer exist
+      this.otherShipRenderers.forEach((renderer, shipId) => {
+        if (!seenShipIds.has(shipId) || shipId === this.currentShipId) {
+          renderer.destroy();
+          this.otherShipRenderers.delete(shipId);
+          this.otherShipSnapshots.delete(shipId);
+        }
+      });
     });
-    
+
     // Subscribe to players state updates for remote player rendering
     this.unsubscribePlayersState = ctx.netClient.onPlayersState((players) => {
       this.processPlayersFromMessage(ctx, players);
     });
-    
+
     console.log('HelmScene: Subscribed to ship and players state updates');
   }
 
@@ -408,7 +470,7 @@ export class HelmScene implements IScene {
     // Find the two snapshots that bracket renderTime
     for (let i = 0; i < this.shipSnapshots.length - 1; i++) {
       if (this.shipSnapshots[i].timestamp <= renderTime &&
-          this.shipSnapshots[i + 1].timestamp >= renderTime) {
+        this.shipSnapshots[i + 1].timestamp >= renderTime) {
         older = this.shipSnapshots[i];
         newer = this.shipSnapshots[i + 1];
         break;
@@ -423,7 +485,7 @@ export class HelmScene implements IScene {
 
       this.renderedShip.x = older.x + (newer.x - older.x) * t;
       this.renderedShip.y = older.y + (newer.y - older.y) * t;
-      
+
       // Interpolate heading with proper angle wrapping
       let headingDiff = newer.heading - older.heading;
       if (headingDiff > Math.PI) headingDiff -= Math.PI * 2;
@@ -435,24 +497,24 @@ export class HelmScene implements IScene {
       const len = this.shipSnapshots.length;
       const latest = this.shipSnapshots[len - 1];
       const prev = this.shipSnapshots[len - 2];
-      
+
       // Calculate velocity from the last two snapshots
       const dt = (latest.timestamp - prev.timestamp) / 1000;
       if (dt > 0 && dt < 0.5) { // Sanity check: only extrapolate if dt is reasonable
         const vx = (latest.x - prev.x) / dt;
         const vy = (latest.y - prev.y) / dt;
-        
+
         // Heading velocity with angle wrapping
         let headingDiff = latest.heading - prev.heading;
         if (headingDiff > Math.PI) headingDiff -= Math.PI * 2;
         if (headingDiff < -Math.PI) headingDiff += Math.PI * 2;
         const vHeading = headingDiff / dt;
-        
+
         // Extrapolate from latest snapshot to renderTime
         const extrapolateTime = (renderTime - latest.timestamp) / 1000;
         // Clamp extrapolation to prevent runaway values
         const clampedExtrapolate = Math.max(-0.2, Math.min(0.2, extrapolateTime));
-        
+
         this.renderedShip.x = latest.x + vx * clampedExtrapolate;
         this.renderedShip.y = latest.y + vy * clampedExtrapolate;
         this.renderedShip.heading = latest.heading + vHeading * clampedExtrapolate;
@@ -463,21 +525,94 @@ export class HelmScene implements IScene {
     }
   }
 
+  /**
+   * Updates interpolation for other ships (rendered in world layer)
+   */
+  private updateOtherShipsInterpolation(): void {
+    const renderTime = Date.now() - INTERP_DELAY_MS;
+
+    this.otherShipRenderers.forEach((renderer, shipId) => {
+      const snapshots = this.otherShipSnapshots.get(shipId);
+      if (!snapshots || snapshots.length === 0) return;
+
+      if (snapshots.length < 2) {
+        const s = snapshots[0];
+        renderer.update(s.x, s.y, s.heading);
+        return;
+      }
+
+      // Find bracketing snapshots
+      let older: ShipSnapshot | null = null;
+      let newer: ShipSnapshot | null = null;
+
+      for (let i = 1; i < snapshots.length; i++) {
+        if (snapshots[i].timestamp >= renderTime) {
+          older = snapshots[i - 1];
+          newer = snapshots[i];
+          break;
+        }
+      }
+
+      if (older && newer) {
+        // Interpolate between snapshots
+        const t = (renderTime - older.timestamp) / (newer.timestamp - older.timestamp);
+        const clampedT = Math.max(0, Math.min(1, t));
+
+        const x = older.x + (newer.x - older.x) * clampedT;
+        const y = older.y + (newer.y - older.y) * clampedT;
+
+        // Interpolate heading with angle wrapping
+        let headingDiff = newer.heading - older.heading;
+        if (headingDiff > Math.PI) headingDiff -= Math.PI * 2;
+        if (headingDiff < -Math.PI) headingDiff += Math.PI * 2;
+        const heading = older.heading + headingDiff * clampedT;
+
+        renderer.update(x, y, heading);
+      } else {
+        // Extrapolate from latest snapshot
+        const latest = snapshots[snapshots.length - 1];
+        const prev = snapshots[snapshots.length - 2];
+        const dt = (latest.timestamp - prev.timestamp) / 1000;
+
+        if (dt > 0 && dt < 0.5) {
+          const vx = (latest.x - prev.x) / dt;
+          const vy = (latest.y - prev.y) / dt;
+
+          let headingDiff = latest.heading - prev.heading;
+          if (headingDiff > Math.PI) headingDiff -= Math.PI * 2;
+          if (headingDiff < -Math.PI) headingDiff += Math.PI * 2;
+          const vHeading = headingDiff / dt;
+
+          const extrapolateTime = (renderTime - latest.timestamp) / 1000;
+          const clampedExtrapolate = Math.max(-0.2, Math.min(0.2, extrapolateTime));
+
+          renderer.update(
+            latest.x + vx * clampedExtrapolate,
+            latest.y + vy * clampedExtrapolate,
+            latest.heading + vHeading * clampedExtrapolate
+          );
+        } else {
+          renderer.update(latest.x, latest.y, latest.heading);
+        }
+      }
+    });
+  }
+
   private processRowingInput(ctx: GameContext): void {
     if (!this.rowingGesture) return;
 
     const state = this.rowingGesture.getState();
-    
+
     // Debug: log when there's any input (positive or negative)
     if (state.leftImpulse !== 0 || state.rightImpulse !== 0) {
       console.log(`HelmScene processRowingInput: L=${state.leftImpulse.toFixed(2)} R=${state.rightImpulse.toFixed(2)}`);
     }
-    
+
     // Update debug display (show impulses before reset)
     if (this.rowingLabel) {
       this.rowingLabel.text = `Rowing: L=${state.leftImpulse.toFixed(2)} R=${state.rightImpulse.toFixed(2)} | Pos: (${this.renderedShip.x.toFixed(0)}, ${this.renderedShip.y.toFixed(0)})`;
     }
-    
+
     // Send to server if there's any input (positive or negative)
     if (ctx.netClient && (state.leftImpulse !== 0 || state.rightImpulse !== 0)) {
       console.log(`HelmScene: Sending rowing input L=${state.leftImpulse.toFixed(2)} R=${state.rightImpulse.toFixed(2)}`);
@@ -490,24 +625,36 @@ export class HelmScene implements IScene {
   /**
    * Process players from network message - renders remote players only (excludes local player)
    */
-  private processPlayersFromMessage(ctx: GameContext, players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string }>): void {
+  private processPlayersFromMessage(ctx: GameContext, players: Array<{ id: string; deckX: number; deckY: number; worldX: number; worldY: number; heading: number; mode: string; surface: string; shipId?: string }>): void {
     const currentPlayerIds = new Set<string>();
-    
-    for (const player of players) {
-      currentPlayerIds.add(player.id);
-      
-      // Skip local player - we don't render ourselves in helm view
-      if (player.id === ctx.localPlayerId) {
-        continue;
+
+    // First pass: find local player to determine current ship
+    const localPlayer = players.find(p => p.id === ctx.localPlayerId);
+    if (localPlayer && localPlayer.shipId) {
+      if (this.currentShipId !== localPlayer.shipId) {
+        console.log(`📍 HelmScene: Anchoring to ship ${localPlayer.shipId}`);
+        this.currentShipId = localPlayer.shipId;
+        // Reset snapshots when switching ships
+        this.shipSnapshots = [];
       }
-      
-      // Handle remote players on ship
-      if (player.surface === 'ship') {
+    }
+
+    for (const player of players) {
+      // Process players on current ship
+      if (player.surface === 'ship' && player.shipId === this.currentShipId) {
+        currentPlayerIds.add(player.id);
+
+        // Skip local player - we don't render ourselves in helm view
+        if (player.id === ctx.localPlayerId) {
+          continue;
+        }
+
+        // Handle remote players on ship
         if (!this.remotePlayerSprites.has(player.id)) {
           // Create sprite for new remote player
           console.log(`HelmScene: Creating sprite for remote player ${player.id} at (${player.deckX}, ${player.deckY})`);
           this.createRemotePlayerSprite(player.id);
-          
+
           // Create interpolation buffer
           const buffer = new InterpolationBuffer();
           buffer.push(player.deckX, player.deckY, Date.now());
@@ -519,7 +666,7 @@ export class HelmScene implements IScene {
             buf.push(player.deckX, player.deckY, Date.now());
           }
         }
-        
+
         // Update remote player rotation directly (no interpolation needed for heading)
         const sprite = this.remotePlayerSprites.get(player.id);
         if (sprite) {
@@ -530,8 +677,10 @@ export class HelmScene implements IScene {
         if (this.landPlayerSprites.has(player.id)) {
           this.removeLandPlayerSprite(player.id);
         }
-      } else if (player.surface === 'land') {
-        // Handle players on land (render in world layer at world coordinates)
+      } else if (player.surface === 'land' && this.currentShipId) {
+        // Render land players in world layer
+        currentPlayerIds.add(player.id);
+
         if (!this.landPlayerSprites.has(player.id)) {
           this.createLandPlayerSprite(player.id);
           // Create interpolation buffer for smooth movement
@@ -556,9 +705,35 @@ export class HelmScene implements IScene {
           this.removeRemotePlayerSprite(player.id);
           ctx.interpolationBuffers.delete(player.id);
         }
+      } else if (player.surface === 'ship' && player.shipId && player.shipId !== this.currentShipId) {
+        // Player is on a DIFFERENT ship - render in world layer using their ship's pose
+        currentPlayerIds.add(player.id);
+
+        if (!this.otherShipPlayerSprites.has(player.id)) {
+          this.createOtherShipPlayerSprite(player.id);
+          const buffer = new InterpolationBuffer();
+          buffer.push(player.deckX, player.deckY, Date.now());
+          this.otherShipPlayerBuffers.set(player.id, { buffer, shipId: player.shipId, latestHeading: player.heading });
+        } else {
+          const entry = this.otherShipPlayerBuffers.get(player.id);
+          if (entry) {
+            entry.buffer.push(player.deckX, player.deckY, Date.now());
+            entry.shipId = player.shipId;
+            entry.latestHeading = player.heading;
+          }
+        }
+
+        // Remove from same-ship and land sprites if they switched
+        if (this.remotePlayerSprites.has(player.id)) {
+          this.removeRemotePlayerSprite(player.id);
+          ctx.interpolationBuffers.delete(player.id);
+        }
+        if (this.landPlayerSprites.has(player.id)) {
+          this.removeLandPlayerSprite(player.id);
+        }
       }
     }
-    
+
     // Remove sprites for players no longer in state
     this.remotePlayerSprites.forEach((_, sessionId) => {
       if (!currentPlayerIds.has(sessionId)) {
@@ -573,6 +748,12 @@ export class HelmScene implements IScene {
         this.removeLandPlayerSprite(sessionId);
       }
     });
+
+    this.otherShipPlayerSprites.forEach((_, sessionId) => {
+      if (!currentPlayerIds.has(sessionId)) {
+        this.removeOtherShipPlayerSprite(sessionId);
+      }
+    });
   }
 
   /**
@@ -582,7 +763,7 @@ export class HelmScene implements IScene {
     if (this.remotePlayerSprites.has(playerId) || !this.playersContainer) return;
 
     const sprite = new Graphics();
-    
+
     // Draw remote player circle (orange for remote players)
     sprite.circle(0, 0, PLAYER_RADIUS);
     sprite.fill({ color: 0xFF6600 }); // Orange for remote players
@@ -648,6 +829,42 @@ export class HelmScene implements IScene {
   }
 
   /**
+   * Creates a sprite for a player on another ship (rendered in world layer, purple)
+   */
+  private createOtherShipPlayerSprite(playerId: string): void {
+    if (this.otherShipPlayerSprites.has(playerId) || !this.worldContainer) return;
+
+    const sprite = new Graphics();
+
+    // Purple for players on other ships
+    sprite.circle(0, 0, PLAYER_RADIUS);
+    sprite.fill({ color: 0xFF00FF });
+    sprite.stroke({ color: 0x880088, width: 2 });
+
+    sprite.poly([
+      { x: 0, y: -PLAYER_RADIUS - 4 },
+      { x: -4, y: -PLAYER_RADIUS + 2 },
+      { x: 4, y: -PLAYER_RADIUS + 2 },
+    ]);
+    sprite.fill({ color: 0xFF00FF });
+
+    this.worldContainer.addChild(sprite);
+    this.otherShipPlayerSprites.set(playerId, sprite);
+  }
+
+  /**
+   * Removes a sprite for a player on another ship
+   */
+  private removeOtherShipPlayerSprite(playerId: string): void {
+    const sprite = this.otherShipPlayerSprites.get(playerId);
+    if (sprite) {
+      sprite.destroy();
+      this.otherShipPlayerSprites.delete(playerId);
+    }
+    this.otherShipPlayerBuffers.delete(playerId);
+  }
+
+  /**
    * Updates remote player positions from interpolation buffers
    */
   private updateRemotePlayers(ctx: GameContext): void {
@@ -656,7 +873,7 @@ export class HelmScene implements IScene {
     ctx.interpolationBuffers.forEach((buffer, playerId) => {
       // Skip local player
       if (playerId === ctx.localPlayerId) return;
-      
+
       const sprite = this.remotePlayerSprites.get(playerId);
       if (!sprite) return;
 
@@ -678,6 +895,24 @@ export class HelmScene implements IScene {
         sprite.y = pos.y;
       }
     });
+
+    // Update other-ship players - transform deck coords to world coords using their ship's pose
+    this.otherShipPlayerBuffers.forEach((entry, playerId) => {
+      const sprite = this.otherShipPlayerSprites.get(playerId);
+      if (!sprite) return;
+
+      const shipPose = this.allShipPoses.get(entry.shipId);
+      if (!shipPose) return;
+
+      const deckPos = entry.buffer.getInterpolatedPosition(renderTime);
+      if (deckPos) {
+        const worldPos = deckToWorld(deckPos.x, deckPos.y, shipPose.x, shipPose.y, shipPose.heading);
+        sprite.x = worldPos.x;
+        sprite.y = worldPos.y;
+        // Apply rotation: player heading (deck relative) + ship heading (world relative)
+        sprite.rotation = entry.latestHeading + shipPose.heading;
+      }
+    });
   }
 
   /**
@@ -696,5 +931,9 @@ export class HelmScene implements IScene {
 
   getRowingGesture(): RowingGesture | null {
     return this.rowingGesture;
+  }
+
+  getCurrentShipId(): string | null {
+    return this.currentShipId;
   }
 }

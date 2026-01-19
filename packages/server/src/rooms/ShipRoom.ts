@@ -1,6 +1,7 @@
 import { Room, Client } from '@colyseus/core';
 import { RoomState, DebugTreasureState } from '../state/RoomState.js';
 import { PlayerState } from '../state/PlayerState.js';
+import { ShipState } from '../state/ShipState.js';
 import { POIOccupancy } from '../state/POIOccupancy.js';
 import { TreasureChestState } from '../state/TreasureChestState.js';
 import { CollisionSystem } from '../sim/collision.js';
@@ -28,6 +29,8 @@ import {
   PLAYER_RADIUS,
   TERRAIN_SAND,
   DIG_DURATION_MS,
+  TEAMS,
+  DEBUG_SAME_TEAM,
 } from '@plunder-pals/shared';
 
 /**
@@ -91,8 +94,8 @@ export class ShipRoom extends Room<RoomState> {
   /** Stored movement inputs for each player, keyed by session ID */
   private playerInputs: Map<string, Vec2> = new Map();
 
-  /** Accumulated rowing power from all players */
-  private rowingPower: RowingPower = { left: 0, right: 0, leftLastActive: 0, rightLastActive: 0 };
+  /** Accumulated rowing power for each ship, keyed by ship ID */
+  private rowingPowers: Map<string, RowingPower> = new Map();
 
   /** Simulation tick interval handle */
   private tickInterval: ReturnType<typeof setInterval> | null = null;
@@ -132,6 +135,9 @@ export class ShipRoom extends Room<RoomState> {
   onCreate(_options: unknown): void {
     this.setState(new RoomState());
 
+    // Initialize Ships
+    this.initializeShips();
+
     // Initialize POI occupancy states
     this.initializePOIOccupancy();
 
@@ -144,7 +150,7 @@ export class ShipRoom extends Room<RoomState> {
     });
 
     this.onMessage('input/row', (client, message: { seq: number; left: number; right: number }) => {
-      this.handleRowInput(message.left, message.right);
+      this.handleRowInput(client, message.left, message.right);
     });
 
     this.onMessage('input/poi-interact', (client, message: { seq: number; poiId: string }) => {
@@ -170,21 +176,61 @@ export class ShipRoom extends Room<RoomState> {
   }
 
   onJoin(client: Client, _options: unknown): void {
+    // Assign team based on DEBUG_SAME_TEAM toggle
+    let teamId: string;
+    if (DEBUG_SAME_TEAM) {
+      // All players on same team for testing
+      teamId = TEAMS[0];
+    } else {
+      // Balance teams: assign to team with fewer players, default to red if equal
+      const teamCounts = new Map<string, number>();
+      TEAMS.forEach(t => teamCounts.set(t, 0));
+      this.state.players.forEach(p => {
+        const count = teamCounts.get(p.teamId) ?? 0;
+        teamCounts.set(p.teamId, count + 1);
+      });
+      const redCount = teamCounts.get('red') ?? 0;
+      const blueCount = teamCounts.get('blue') ?? 0;
+      teamId = blueCount < redCount ? 'blue' : 'red';
+    }
+
+    // Find a ship for this team
+    let homeShipId = '';
+    this.state.ships.forEach((ship) => {
+      if (ship.teamId === teamId) {
+        homeShipId = ship.id;
+      }
+    });
+
     // Create player state
     const player = new PlayerState();
     player.id = client.sessionId;
+    player.teamId = teamId;
+    player.homeShipId = homeShipId;
     player.surface = 'ship';
+    player.shipId = homeShipId; // Start on home ship
     player.mode = 'walk';
-    player.deckX = this.spawnX;
-    player.deckY = this.spawnY;
-    player.lastDeckX = this.spawnX;
-    player.lastDeckY = this.spawnY;
 
-    // Compute initial world coordinates from ship pose
-    const shipPose = this.getShipPose();
-    const worldPos = deckToWorld(player.deckX, player.deckY, shipPose.x, shipPose.y, shipPose.heading);
-    player.worldX = worldPos.x;
-    player.worldY = worldPos.y;
+    // Validate home ship exists before spawning
+    const homeShip = this.state.ships.get(homeShipId);
+    if (!homeShip) {
+      console.error(`No home ship found for team ${teamId}!`);
+      // Fallback spawn
+      player.surface = 'land';
+      player.worldX = this.worldTerrain.originX + 100;
+      player.worldY = this.worldTerrain.originY + 100;
+    } else {
+      player.deckX = this.spawnX;
+      player.deckY = this.spawnY;
+      player.lastDeckX = this.spawnX;
+      player.lastDeckY = this.spawnY;
+
+      // Compute initial world coordinates from ship pose
+      const shipPose = { x: homeShip.x, y: homeShip.y, heading: homeShip.heading };
+      const worldPos = deckToWorld(player.deckX, player.deckY, shipPose.x, shipPose.y, shipPose.heading);
+      player.worldX = worldPos.x;
+      player.worldY = worldPos.y;
+    }
 
     // Add to room state
     this.state.players.set(client.sessionId, player);
@@ -257,13 +303,40 @@ export class ShipRoom extends Room<RoomState> {
   }
 
   /**
+   * Initializes ships for each team
+   */
+  private initializeShips(): void {
+    // Spawn points for ships (hardcoded for now, could be passed in or calculated)
+    const spawnPoints = [
+      { x: this.worldTerrain.originX + 300, y: this.worldTerrain.originY + 300 },
+      { x: this.worldTerrain.originX + 600, y: this.worldTerrain.originY + 600 }
+    ];
+
+    TEAMS.forEach((teamId, index) => {
+      const ship = new ShipState();
+      ship.id = `ship_${teamId}`;
+      ship.teamId = teamId;
+      ship.x = spawnPoints[index % spawnPoints.length].x;
+      ship.y = spawnPoints[index % spawnPoints.length].y;
+      ship.heading = 0;
+
+      this.state.ships.set(ship.id, ship);
+      this.rowingPowers.set(ship.id, { left: 0, right: 0, leftLastActive: 0, rightLastActive: 0 });
+
+      console.log(`Spawned ship ${ship.id} for team ${teamId} at (${ship.x}, ${ship.y})`);
+    });
+  }
+
+  /**
    * Gets the current ship pose for coordinate transformation.
    */
-  private getShipPose(): ShipPose {
+  private getShipPose(shipId: string): ShipPose | null {
+    const ship = this.state.ships.get(shipId);
+    if (!ship) return null;
     return {
-      x: this.state.ship.x,
-      y: this.state.ship.y,
-      heading: this.state.ship.heading,
+      x: ship.x,
+      y: ship.y,
+      heading: ship.heading,
     };
   }
 
@@ -284,23 +357,51 @@ export class ShipRoom extends Room<RoomState> {
    * Handles rowing input from a player
    * Impulses can be negative for backward strokes
    */
-  private handleRowInput(left: number, right: number): void {
+  private handleRowInput(client: Client, left: number, right: number): void {
+    const player = this.state.players.get(client.sessionId);
+    if (!player || player.mode !== 'helm') return;
+
+    // Must be on a ship
+    if (player.surface !== 'ship' || !player.shipId) return;
+
+    // Must be THEIR team's ship (security check)
+    // Actually, helm access is checked at interaction time.
+    // If they are in 'helm' mode, they must have successfully occupied it.
+    // But we should double check just in case.
+
+    // Get the ship
+    const ship = this.state.ships.get(player.shipId);
+    if (!ship) return;
+
+    // Verify helm permission (redundant safety check)
+    if (player.teamId !== ship.teamId) {
+      player.mode = 'walk';
+      return;
+    }
+
+    // Get rowing power for this ship
+    let power = this.rowingPowers.get(ship.id);
+    if (!power) {
+      power = { left: 0, right: 0, leftLastActive: 0, rightLastActive: 0 };
+      this.rowingPowers.set(ship.id, power);
+    }
+
     // Clamp impulses to [-1, 1]
     left = Math.max(-1, Math.min(1, left));
     right = Math.max(-1, Math.min(1, right));
 
     // If input direction opposes current power direction, reset that side's power
     // This makes direction changes feel more responsive
-    if (left !== 0 && Math.sign(left) !== Math.sign(this.rowingPower.left)) {
-      this.rowingPower.left = 0;
+    if (left !== 0 && Math.sign(left) !== Math.sign(power.left)) {
+      power.left = 0;
     }
-    if (right !== 0 && Math.sign(right) !== Math.sign(this.rowingPower.right)) {
-      this.rowingPower.right = 0;
+    if (right !== 0 && Math.sign(right) !== Math.sign(power.right)) {
+      power.right = 0;
     }
 
     // Accumulate rowing power
-    this.rowingPower.left += left;
-    this.rowingPower.right += right;
+    power.left += left;
+    power.right += right;
   }
 
   /**
@@ -319,7 +420,7 @@ export class ShipRoom extends Room<RoomState> {
    * @param dt - Delta time in seconds
    */
   private simulationTick(dt: number): void {
-    const shipPose = this.getShipPose();
+
     const now = Date.now();
 
     // Check for completed digs
@@ -347,6 +448,15 @@ export class ShipRoom extends Room<RoomState> {
       }
 
       const input = this.playerInputs.get(sessionId) || { x: 0, y: 0 };
+      // Determine pose based on player surface/state
+      let shipPose: ShipPose | undefined;
+      if (player.surface === 'ship' && player.shipId) {
+        const ship = this.state.ships.get(player.shipId);
+        if (ship) {
+          shipPose = { x: ship.x, y: ship.y, heading: ship.heading };
+        }
+      }
+
       stepPlayer(
         player,
         input,
@@ -357,35 +467,51 @@ export class ShipRoom extends Room<RoomState> {
       );
     });
 
-    // Update ship simulation with accumulated rowing power
-    this.rowingPower = stepShip(this.state.ship, this.rowingPower, dt);
+    // Update all ships
+    const shipsData: any[] = [];
 
-    // Apply terrain collision to ship
-    const collisionResult = resolveShipTerrainCollision(
-      this.state.ship.x,
-      this.state.ship.y,
-      this.state.ship.heading,
-      this.state.ship.vx,
-      this.state.ship.vy,
-      SHIP_COLLISION_CIRCLES,
-      this.worldTerrain,
-      WORLD_TILE_SIZE
-    );
+    this.state.ships.forEach((ship) => {
+      let power = this.rowingPowers.get(ship.id);
+      if (!power) {
+        power = { left: 0, right: 0, leftLastActive: 0, rightLastActive: 0 };
+        this.rowingPowers.set(ship.id, power);
+      }
 
-    // Apply resolved position and velocity
-    this.state.ship.x = collisionResult.resolvedX;
-    this.state.ship.y = collisionResult.resolvedY;
-    this.state.ship.vx = collisionResult.resolvedVx;
-    this.state.ship.vy = collisionResult.resolvedVy;
+      // Update ship simulation
+      const newPower = stepShip(ship, power, dt);
+      this.rowingPowers.set(ship.id, newPower);
 
-    // Broadcast ship state via custom message (workaround for nested schema sync issue)
-    this.broadcast('ship/state', {
-      x: this.state.ship.x,
-      y: this.state.ship.y,
-      heading: this.state.ship.heading,
-      vx: this.state.ship.vx,
-      vy: this.state.ship.vy,
+      // Apply terrain collision
+      const collisionResult = resolveShipTerrainCollision(
+        ship.x,
+        ship.y,
+        ship.heading,
+        ship.vx,
+        ship.vy,
+        SHIP_COLLISION_CIRCLES,
+        this.worldTerrain,
+        WORLD_TILE_SIZE
+      );
+
+      ship.x = collisionResult.resolvedX;
+      ship.y = collisionResult.resolvedY;
+      ship.vx = collisionResult.resolvedVx;
+      ship.vy = collisionResult.resolvedVy;
+
+      // Collect data for broadcast
+      shipsData.push({
+        shipId: ship.id,
+        teamId: ship.teamId,
+        x: ship.x,
+        y: ship.y,
+        heading: ship.heading,
+        vx: ship.vx,
+        vy: ship.vy
+      });
     });
+
+    // Broadcast ships state
+    this.broadcast('ships/state', { ships: shipsData });
 
     // Broadcast all player positions via custom message (workaround for schema sync issue)
     const playersData: PlayerStateData[] = [];
@@ -394,6 +520,9 @@ export class ShipRoom extends Room<RoomState> {
         id: sessionId,
         mode: player.mode,
         surface: player.surface,
+        shipId: player.shipId,
+        teamId: player.teamId,
+        homeShipId: player.homeShipId,
         deckX: player.deckX,
         deckY: player.deckY,
         worldX: player.worldX,
@@ -426,20 +555,27 @@ export class ShipRoom extends Room<RoomState> {
    * Initializes POI occupancy states for all known POIs
    */
   private initializePOIOccupancy(): void {
-    const poiIds = ['wheel'];
-    for (const poiId of poiIds) {
+    // We don't pre-initialize anymore because POI IDs are combined with Ship IDs
+    // e.g. "ship_red:wheel"
+    // We'll initialize them lazily in handlePOIInteract or handle ships loop
+    // Actually, let's pre-init for known ships if we want broadcast consistancy
+    // But since we have dynamic ships map, we can just do it on creation
+    this.state.ships.forEach(ship => {
+      const poiId = `${ship.id}:wheel`;
       const occupancy = new POIOccupancy();
       occupancy.poiId = poiId;
       occupancy.occupied = false;
       occupancy.occupiedBy = '';
       this.state.poiOccupancy.set(poiId, occupancy);
-    }
+    });
   }
 
   /**
    * Handles a player requesting to interact with a POI
    */
   private handlePOIInteract(client: Client, poiId: string): void {
+    console.log(`🎯 POI interact request: ${poiId} from ${client.sessionId}`);
+
     // Handle boarding POI separately (non-exclusive)
     if (poiId === 'boarding') {
       this.handleBoardingInteract(client);
@@ -447,6 +583,10 @@ export class ShipRoom extends Room<RoomState> {
     }
 
     // Handle exclusive POIs (like wheel)
+    // For ship-specific POIs, the ID is "shipId:poiId"
+    // The client sends the full ID if they know it (from the POI list)
+
+    // Check if the POI exists in our occupancy map
     const occupancy = this.state.poiOccupancy.get(poiId);
     if (!occupancy) {
       client.send('server/poi-denied', { poiId, reason: 'unknown_poi' });
@@ -458,13 +598,31 @@ export class ShipRoom extends Room<RoomState> {
       return;
     }
 
+    // Security check: If it's a wheel, is it their team's ship?
+    if (poiId.includes('wheel')) {
+      const player = this.state.players.get(client.sessionId);
+      if (player) {
+        // Extract shipId from poiId ("shipId:wheel")
+        const parts = poiId.split(':');
+        if (parts.length === 2) {
+          const shipId = parts[0];
+          const ship = this.state.ships.get(shipId);
+
+          if (ship && ship.teamId !== player.teamId) {
+            client.send('server/poi-denied', { poiId, reason: 'enemy_no_helm' });
+            return;
+          }
+        }
+      }
+    }
+
     // Grant access
     occupancy.occupied = true;
     occupancy.occupiedBy = client.sessionId;
 
     // Update player mode if it's the wheel
     const player = this.state.players.get(client.sessionId);
-    if (player && poiId === 'wheel') {
+    if (player && poiId.includes('wheel')) {
       player.mode = 'helm';
     }
 
@@ -491,17 +649,57 @@ export class ShipRoom extends Room<RoomState> {
       return;
     }
 
-    const shipPose = this.getShipPose();
+    // Identify target ship
+    // If player is on a ship, target is that ship.
+    // If player is on land, target is the closest docked ship.
+    let targetShipId: string | null = null;
+    let closestDist = Infinity;
 
-    // Compute docking status
-    const docking = computeDocking(
-      shipPose.x,
-      shipPose.y,
-      this.worldTerrain,
-      DOCK_MAX_DISTANCE_PX
-    );
+    // We also need the docking result for the target ship
+    let targetDocking: any = null;
+    let targetShipPose: ShipPose | null = null;
 
-    if (!docking.dockable) {
+    if (player.surface === 'ship') {
+      if (!player.shipId) {
+        client.send('server/poi-denied', { poiId: 'boarding', reason: 'invalid_state' });
+        return;
+      }
+      targetShipId = player.shipId;
+      targetShipPose = this.getShipPose(targetShipId);
+    } else {
+      // On land, find closest docked ship
+      this.state.ships.forEach(ship => {
+        const shipPose = { x: ship.x, y: ship.y, heading: ship.heading };
+        const docking = computeDocking(ship.x, ship.y, this.worldTerrain, DOCK_MAX_DISTANCE_PX);
+
+        if (docking.dockable) {
+          const dist = vec2Distance({ x: player.worldX, y: player.worldY }, { x: docking.shorelineWorldX, y: docking.shorelineWorldY });
+          if (dist < closestDist) {
+            closestDist = dist;
+            targetShipId = ship.id;
+            targetDocking = docking;
+            targetShipPose = shipPose;
+          }
+        }
+      });
+    }
+
+    if (!targetShipId || !targetShipPose) {
+      client.send('server/poi-denied', { poiId: 'boarding', reason: 'no_ship_nearby' });
+      return;
+    }
+
+    // Re-compute docking if we didn't store it (case: on ship, or paranoid)
+    if (!targetDocking) {
+      targetDocking = computeDocking(
+        targetShipPose.x,
+        targetShipPose.y,
+        this.worldTerrain,
+        DOCK_MAX_DISTANCE_PX
+      );
+    }
+
+    if (!targetDocking.dockable) {
       client.send('server/poi-denied', { poiId: 'boarding', reason: 'not_dockable' });
       return;
     }
@@ -512,9 +710,9 @@ export class ShipRoom extends Room<RoomState> {
       playerWorldPos = deckToWorld(
         player.deckX,
         player.deckY,
-        shipPose.x,
-        shipPose.y,
-        shipPose.heading
+        targetShipPose.x,
+        targetShipPose.y,
+        targetShipPose.heading
       );
     } else {
       playerWorldPos = { x: player.worldX, y: player.worldY };
@@ -524,10 +722,10 @@ export class ShipRoom extends Room<RoomState> {
     let poiWorldPos: Vec2;
     if (player.surface === 'ship') {
       // POI is on ship edge facing shoreline - approximate as ship center for range check
-      poiWorldPos = { x: shipPose.x, y: shipPose.y };
+      poiWorldPos = { x: targetShipPose.x, y: targetShipPose.y };
     } else {
       // POI is at shoreline
-      poiWorldPos = { x: docking.shorelineWorldX, y: docking.shorelineWorldY };
+      poiWorldPos = { x: targetDocking.shorelineWorldX, y: targetDocking.shorelineWorldY };
     }
 
     const distance = vec2Distance(playerWorldPos, poiWorldPos);
@@ -542,25 +740,27 @@ export class ShipRoom extends Room<RoomState> {
       // Spawn at the shoreline tile (where the boarding POI is displayed)
       // Resolve spawn position to ensure it's on valid land
       const resolvedSpawn = this.landCollisionSystem.resolveCircle(
-        docking.shorelineWorldX,
-        docking.shorelineWorldY,
+        targetDocking.shorelineWorldX,
+        targetDocking.shorelineWorldY,
         PLAYER_RADIUS
       );
 
       player.surface = 'land';
+      player.shipId = ''; // Clear ship ID
       player.worldX = resolvedSpawn.x;
       player.worldY = resolvedSpawn.y;
-      // Save current deck position for when they board back
+      // Save current deck position for when they board back (to this specific ship?)
+      // Actually, player.lastDeckX/Y is generic.
       player.lastDeckX = player.deckX;
       player.lastDeckY = player.deckY;
     } else {
       // Board: land -> ship
       // Compute deck position on ship collision hull facing the shoreline
-      const dirX = docking.shorelineWorldX - shipPose.x;
-      const dirY = docking.shorelineWorldY - shipPose.y;
+      const dirX = targetDocking.shorelineWorldX - targetShipPose.x;
+      const dirY = targetDocking.shorelineWorldY - targetShipPose.y;
 
       // Get hull point in this direction (returns deck coordinates)
-      const hullPoint = getShipHullPoint(shipPose.heading, dirX, dirY);
+      const hullPoint = getShipHullPoint(targetShipPose.heading, dirX, dirY);
 
       if (hullPoint) {
         player.deckX = hullPoint.x;
@@ -572,6 +772,7 @@ export class ShipRoom extends Room<RoomState> {
       }
 
       player.surface = 'ship';
+      player.shipId = targetShipId; // Set ship ID
 
       // Update last deck position
       player.lastDeckX = player.deckX;
@@ -581,9 +782,9 @@ export class ShipRoom extends Room<RoomState> {
       const worldPos = deckToWorld(
         player.deckX,
         player.deckY,
-        shipPose.x,
-        shipPose.y,
-        shipPose.heading
+        targetShipPose.x,
+        targetShipPose.y,
+        targetShipPose.heading
       );
       player.worldX = worldPos.x;
       player.worldY = worldPos.y;
@@ -592,30 +793,40 @@ export class ShipRoom extends Room<RoomState> {
     // Grant the interaction (no occupancy tracking for boarding)
     client.send('server/poi-granted', { poiId: 'boarding' });
 
-    console.log(`⚓ Player ${client.sessionId} ${player.surface === 'land' ? 'disembarked' : 'boarded'}`);
+    console.log(`⚓ Player ${client.sessionId} ${player.surface === 'land' ? 'disembarked' : 'boarded'} ship ${targetShipId}`);
   }
 
   /**
    * Handles a player releasing a POI
    */
   private handlePOIRelease(client: Client, poiId: string): void {
+    console.log(`🔓 POI release request: ${poiId} from ${client.sessionId}`);
+
     // Boarding POI doesn't need release handling
     if (poiId === 'boarding') return;
 
     const occupancy = this.state.poiOccupancy.get(poiId);
-    if (!occupancy) return;
+    if (!occupancy) {
+      console.log(`🔓 POI ${poiId} not found in occupancy map`);
+      return;
+    }
 
     // Only the occupying player can release
-    if (occupancy.occupiedBy !== client.sessionId) return;
+    if (occupancy.occupiedBy !== client.sessionId) {
+      console.log(`🔓 POI ${poiId} occupied by ${occupancy.occupiedBy}, not ${client.sessionId}`);
+      return;
+    }
 
     // Release the POI
     occupancy.occupied = false;
     occupancy.occupiedBy = '';
+    console.log(`🔓 POI ${poiId} released`);
 
-    // Update player mode if it's the wheel
+    // Update player mode if it's a wheel (ship-scoped: "shipId:wheel")
     const player = this.state.players.get(client.sessionId);
-    if (player && poiId === 'wheel') {
+    if (player && poiId.endsWith(':wheel')) {
       player.mode = 'walk';
+      console.log(`🔓 Player ${client.sessionId} mode changed to walk`);
     }
 
     // Broadcast status to all clients
@@ -815,40 +1026,52 @@ export class ShipRoom extends Room<RoomState> {
       return;
     }
 
-    // Reuse boarding interaction logic to validate distance/docking
-    const shipPose = this.getShipPose();
-    const docking = computeDocking(
-      shipPose.x,
-      shipPose.y,
-      this.worldTerrain,
-      DOCK_MAX_DISTANCE_PX
-    );
+    // Identify target ship (closest docked ship)
+    let targetShipId: string | null = null;
+    let closestDist = Infinity;
+    let targetShipPose: ShipPose | null = null;
+    let targetDocking: any = null; // using any to avoid import madness or complex type matching locally
 
-    if (!docking.dockable) {
-      return; // Not close enough
+    this.state.ships.forEach(ship => {
+      const docking = computeDocking(ship.x, ship.y, this.worldTerrain, DOCK_MAX_DISTANCE_PX);
+      if (docking.dockable) {
+        const dist = vec2Distance({ x: player.worldX, y: player.worldY }, { x: docking.shorelineWorldX, y: docking.shorelineWorldY });
+        if (dist < closestDist) {
+          closestDist = dist;
+          targetShipId = ship.id;
+          targetShipPose = { x: ship.x, y: ship.y, heading: ship.heading };
+          targetDocking = docking;
+        }
+      }
+    });
+
+    if (!targetShipId || !targetShipPose || !targetDocking) {
+      console.warn(`Player ${client.sessionId} tried to board with chest but no ship nearby`);
+      return;
     }
 
-    // Validate player is within interaction range (with extra offset for chest)
-    const playerWorldPos = { x: player.worldX, y: player.worldY };
-
-    // Boarding POI is at shoreline
-    const poiWorldPos = { x: docking.shorelineWorldX, y: docking.shorelineWorldY };
-
-    const distance = vec2Distance(playerWorldPos, poiWorldPos);
-    // Use the extended range constant if available, otherwise hardcode the offset
-    // interactionRange was: DOCK_INTERACT_RANGE_PX + CHEST_BOARDING_RANGE_OFFSET (16)
-    // DOCK_INTERACT_RANGE_PX is 48. Total 64.
-    if (distance > DOCK_INTERACT_RANGE_PX + 16 + 16) { // 16 offset + 16 tolerance
-      return; // Out of range
+    // Check if player is close enough to the boarding point (shoreline)
+    const dist = vec2Distance({ x: player.worldX, y: player.worldY }, { x: targetDocking.shorelineWorldX, y: targetDocking.shorelineWorldY });
+    // Use the extended range constant if available, otherwise hardcode
+    if (dist > DOCK_INTERACT_RANGE_PX + 32 + 32) {
+      console.warn(`Player ${client.sessionId} too far to board with chest`);
+      return;
     }
 
     // Valid boarding!
+    if (!targetShipPose) return;
 
     // 1. Move player to ship
-    // Compute deck position on ship collision hull facing the shoreline
-    const dirX = docking.shorelineWorldX - shipPose.x;
-    const dirY = docking.shorelineWorldY - shipPose.y;
-    const hullPoint = getShipHullPoint(shipPose.heading, dirX, dirY);
+    player.surface = 'ship';
+    player.shipId = targetShipId;
+
+    // Explicitly cast to satisfy TS flow analysis
+    const safeShipPose = targetShipPose as ShipPose;
+
+    // Determine loading spot (hull point toward shore)
+    const dirX = targetDocking.shorelineWorldX - safeShipPose.x;
+    const dirY = targetDocking.shorelineWorldY - safeShipPose.y;
+    const hullPoint = getShipHullPoint(safeShipPose.heading, dirX, dirY);
 
     if (hullPoint) {
       player.deckX = hullPoint.x;
@@ -858,16 +1081,15 @@ export class ShipRoom extends Room<RoomState> {
       player.deckY = SHIP_ORIGIN_Y;
     }
 
-    player.surface = 'ship';
     player.lastDeckX = player.deckX;
     player.lastDeckY = player.deckY;
 
     const worldPos = deckToWorld(
       player.deckX,
       player.deckY,
-      shipPose.x,
-      shipPose.y,
-      shipPose.heading
+      safeShipPose.x,
+      safeShipPose.y,
+      safeShipPose.heading
     );
     player.worldX = worldPos.x;
     player.worldY = worldPos.y;

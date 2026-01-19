@@ -6,6 +6,11 @@ export const CLIENT_SEND_HZ = 20;
 export const TILE_SIZE = 32;
 export const PLAYER_SPEED = 150; // world units per second
 export const PLAYER_RADIUS = 12;
+export const TEAMS = ['red', 'blue'] as const;
+
+// Debug flag: when true, all players join same team (red); when false, balance teams
+export const DEBUG_SAME_TEAM = false;
+
 
 // World terrain
 export const WORLD_TILE_SIZE = 32; // Same as deck TILE_SIZE

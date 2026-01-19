@@ -29,8 +29,8 @@ export class RoomState extends Schema {
   /** Map of all players, keyed by session ID */
   @type({ map: PlayerState }) players = new MapSchema<PlayerState>();
 
-  /** The shared ship state */
-  @type(ShipState) ship = new ShipState();
+  /** The shared ship states, keyed by ship ID */
+  @type({ map: ShipState }) ships = new MapSchema<ShipState>();
 
   /** POI occupancy states, keyed by POI ID */
   @type({ map: POIOccupancy }) poiOccupancy = new MapSchema<POIOccupancy>();

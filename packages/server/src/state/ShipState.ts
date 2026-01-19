@@ -5,6 +5,12 @@ import { Schema, type } from '@colyseus/schema';
  * This schema is automatically synchronized to all clients via Colyseus.
  */
 export class ShipState extends Schema {
+  /** Unique identifier for the ship */
+  @type('string') id: string = '';
+
+  /** Team ID ('red' or 'blue') */
+  @type('string') teamId: string = '';
+
   /** Ship's X position in world coordinates */
   @type('number') x: number = 0;
 
