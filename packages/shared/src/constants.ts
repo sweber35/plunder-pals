@@ -11,6 +11,11 @@ export const TEAMS = ['red', 'blue'] as const;
 // Debug flag: when true, all players join same team (red); when false, balance teams
 export const DEBUG_SAME_TEAM = false;
 
+// Water field debug overlays
+export const DEBUG_SHOW_MASK_BLUR = false;  // Show blurred terrain mask overlay
+export const DEBUG_SHOW_WAKE = false;       // Show wake disturbance texture overlay
+export const DEBUG_OVERLAY_ALPHA = 0.5;     // Debug overlay transparency (0-1)
+
 
 // World terrain
 export const WORLD_TILE_SIZE = 32; // Same as deck TILE_SIZE

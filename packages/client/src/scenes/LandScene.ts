@@ -13,6 +13,8 @@ import { DebugTreasureRenderer } from '../world/DebugTreasureRenderer.js';
 import { DugSpotRenderer } from '../world/DugSpotRenderer.js';
 import { TreasureChestRenderer } from '../world/TreasureChestRenderer.js';
 import { computeBoardingPOI, type ShipPose } from '../world/BoardingPOI.js';
+import { WorldTerrainSampler } from '../world/terrain/TerrainSampler.js';
+import { WaterFieldSystem } from '../world/water/WaterFieldSystem.js';
 import type { Vec2, POI, DigFailReason } from '@plunder-pals/shared';
 import {
   PLAYER_SPEED,
@@ -22,6 +24,9 @@ import {
   worldTerrain,
   deckToWorld,
   BOARDING_HOLD_DURATION_MS,
+  DEBUG_SHOW_MASK_BLUR,
+  DEBUG_SHOW_WAKE,
+  DEBUG_OVERLAY_ALPHA,
 } from '@plunder-pals/shared';
 
 // Lerp factor for smooth reconciliation (per second)
@@ -54,6 +59,7 @@ export class LandScene implements IScene {
   // Rendering layers
   private worldLayer: Container | null = null;
   private playerLayer: Container | null = null;
+  private waterFieldSystem: WaterFieldSystem | null = null;
   private oceanRenderer: OceanRenderer | null = null;
   private terrainRenderer: WorldTerrainRenderer | null = null;
   // Map of ship renderers by shipId
@@ -133,9 +139,16 @@ export class LandScene implements IScene {
     this.worldLayer = new Container();
     this.container.addChild(this.worldLayer);
 
-    // Create ocean renderer
-    const oceanSize = Math.max(worldTerrain.width, worldTerrain.height) * 32 + 1000;
-    this.oceanRenderer = new OceanRenderer({ size: oceanSize });
+    // Create WaterFieldSystem with terrain sampler
+    const sampler = new WorldTerrainSampler(worldTerrain);
+    this.waterFieldSystem = new WaterFieldSystem({ sampler, renderer: ctx.app.renderer });
+
+    // Create ocean renderer with WaterFieldSystem
+    this.oceanRenderer = new OceanRenderer(this.waterFieldSystem, {
+      debugShowMaskBlur: DEBUG_SHOW_MASK_BLUR,
+      debugShowWake: DEBUG_SHOW_WAKE,
+      debugOverlayAlpha: DEBUG_OVERLAY_ALPHA,
+    });
     this.worldLayer.addChild(this.oceanRenderer.container);
 
     // Create terrain renderer
@@ -589,6 +602,12 @@ export class LandScene implements IScene {
       this.oceanRenderer = null;
     }
 
+    // Clean up water field system
+    if (this.waterFieldSystem) {
+      this.waterFieldSystem.destroy();
+      this.waterFieldSystem = null;
+    }
+
     if (this.terrainRenderer) {
       this.terrainRenderer.destroy();
       this.terrainRenderer = null;
@@ -648,6 +667,12 @@ export class LandScene implements IScene {
     // Update ship interpolation (for boarding POI and ship rendering)
     this.updateShipInterpolation();
 
+    // Update water field system with player position as focus (no wake on land)
+    const focusWorld = { x: this.localPlayerPosition.x, y: this.localPlayerPosition.y };
+    this.waterFieldSystem?.update(dt, focusWorld);
+
+    // Update ocean renderer
+    this.oceanRenderer?.update(dt);
 
     // Update boarding POI
     this.updateBoardingPOI();

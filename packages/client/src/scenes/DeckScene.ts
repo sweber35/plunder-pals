@@ -1,4 +1,4 @@
-import { Container, Text, Graphics } from 'pixi.js';
+import { Container, Text, Graphics, Sprite } from 'pixi.js';
 import type { IScene } from '../game/SceneManager';
 import type { GameContext } from '../game/GameContext';
 import { TilemapRenderer } from '../world/TilemapRenderer';
@@ -9,13 +9,15 @@ import { FloatingJoystick, type ActivationZone } from '../input/FloatingJoystick
 import { POIProximityDetector, type RuntimePOI } from '../input/POIProximityDetector';
 import { InterpolationBuffer } from '../net/InterpolationBuffer';
 import type { WorldData, Vec2, POI } from '@plunder-pals/shared';
-import { PLAYER_SPEED, PLAYER_RADIUS, TILE_SIZE, SNAP_THRESHOLD, INTERP_DELAY_MS, worldTerrain, deckToWorld } from '@plunder-pals/shared';
+import { PLAYER_SPEED, PLAYER_RADIUS, TILE_SIZE, SNAP_THRESHOLD, INTERP_DELAY_MS, worldTerrain, deckToWorld, DEBUG_SHOW_MASK_BLUR, DEBUG_SHOW_WAKE, DEBUG_OVERLAY_ALPHA } from '@plunder-pals/shared';
 import { OceanRenderer } from '../world/OceanRenderer';
 import { WorldTerrainRenderer } from '../world/WorldTerrainRenderer';
 import { TreasureChestRenderer } from '../world/TreasureChestRenderer';
 import { ShipRenderer } from '../world/ShipRenderer';
 import { applyWorldCamera, type ShipPose } from '../world/ShipCamera';
 import { computeBoardingPOI } from '../world/BoardingPOI';
+import { WorldTerrainSampler } from '../world/terrain/TerrainSampler';
+import { WaterFieldSystem } from '../world/water/WaterFieldSystem';
 
 // Import the hardcoded ship deck data
 import shipDeckData from '../assets/shipDeck.json';
@@ -61,6 +63,7 @@ export class DeckScene implements IScene {
   private worldLayer: Container | null = null;
   private deckLayer: Container | null = null;
   private oceanRenderer: OceanRenderer | null = null;
+  private waterFieldSystem: WaterFieldSystem | null = null;
   private terrainRenderer: WorldTerrainRenderer | null = null;
   private treasureChestRenderer: TreasureChestRenderer | null = null;
 
@@ -125,7 +128,13 @@ export class DeckScene implements IScene {
   // Track joystick state for sending zero input on release
   private wasJoystickActive: boolean = false;
 
+  // Debug mask preview sprite (shows mask texture in corner of screen)
+  private debugMaskPreview: Sprite | null = null;
+
   enter(ctx: GameContext, _params?: unknown): void {
+    // Enable sortable children for zIndex to work
+    this.container.sortableChildren = true;
+
     // Load world data from hardcoded JSON
     const worldData: WorldData = shipDeckData as WorldData;
 
@@ -138,8 +147,13 @@ export class DeckScene implements IScene {
 
     // Create ocean renderer and add to world layer
     // Size ocean to match terrain dimensions (with some padding)
-    const oceanSize = Math.max(worldTerrain.width, worldTerrain.height) * 32 + 1000;
-    this.oceanRenderer = new OceanRenderer({ size: oceanSize });
+    const sampler = new WorldTerrainSampler(worldTerrain);
+    this.waterFieldSystem = new WaterFieldSystem({ sampler, renderer: ctx.app.renderer });
+    this.oceanRenderer = new OceanRenderer(this.waterFieldSystem, {
+      debugShowMaskBlur: DEBUG_SHOW_MASK_BLUR,
+      debugShowWake: DEBUG_SHOW_WAKE,
+      debugOverlayAlpha: DEBUG_OVERLAY_ALPHA,
+    });
     this.worldLayer.addChild(this.oceanRenderer.container);
 
     // Create terrain renderer (islands/landmasses) - added after ocean so terrain renders on top
@@ -214,6 +228,24 @@ export class DeckScene implements IScene {
     this.label.x = 8;
     this.label.y = 8;
     this.container.addChild(this.label);
+
+    // Create debug mask preview in corner (if debug enabled)
+    if (DEBUG_SHOW_MASK_BLUR && this.waterFieldSystem) {
+      const maskTexture = this.waterFieldSystem.maskTexture_debug;
+      if (maskTexture) {
+        this.debugMaskPreview = new Sprite(maskTexture);
+        this.debugMaskPreview.width = 200;
+        this.debugMaskPreview.height = 200;
+        this.debugMaskPreview.x = 8;
+        this.debugMaskPreview.y = 40;
+        this.debugMaskPreview.alpha = 1;
+        this.debugMaskPreview.zIndex = 10000;
+        this.container.addChild(this.debugMaskPreview);
+        console.log('🎨 DeckScene: Created debug mask preview');
+      } else {
+        console.log('🎨 DeckScene: maskTexture not ready yet');
+      }
+    }
 
     // Initial camera update (use large dt for instant positioning)
     this.updateCamera(ctx, 1.0);
@@ -389,6 +421,38 @@ export class DeckScene implements IScene {
         this.renderedShip = { x: latest.x, y: latest.y, heading: latest.heading };
       }
     }
+  }
+
+  /**
+   * Calculates the ship's velocity from interpolation snapshots.
+   * Used for wake emitter to create directional wake effects.
+   *
+   * @returns Velocity vector { x, y } in world units per second
+   */
+  private calculateShipVelocity(): { x: number; y: number } {
+    // Need at least 2 snapshots to calculate velocity
+    if (this.shipSnapshots.length < 2) {
+      return { x: 0, y: 0 };
+    }
+
+    // Use the two most recent snapshots
+    const len = this.shipSnapshots.length;
+    const latest = this.shipSnapshots[len - 1];
+    const prev = this.shipSnapshots[len - 2];
+
+    // Calculate time delta in seconds
+    const dt = (latest.timestamp - prev.timestamp) / 1000;
+
+    // Sanity check: only calculate if dt is reasonable
+    if (dt <= 0 || dt > 0.5) {
+      return { x: 0, y: 0 };
+    }
+
+    // Calculate velocity components
+    const vx = (latest.x - prev.x) / dt;
+    const vy = (latest.y - prev.y) / dt;
+
+    return { x: vx, y: vy };
   }
 
   /**
@@ -734,6 +798,12 @@ export class DeckScene implements IScene {
       this.oceanRenderer = null;
     }
 
+    // Clean up water field system
+    if (this.waterFieldSystem) {
+      this.waterFieldSystem.destroy();
+      this.waterFieldSystem = null;
+    }
+
     // Clean up terrain renderer
     if (this.terrainRenderer) {
       this.terrainRenderer.destroy();
@@ -764,6 +834,7 @@ export class DeckScene implements IScene {
     // Clean up all children
     this.container.removeChildren();
     this.label = null;
+    this.debugMaskPreview = null;
   }
 
   update(ctx: GameContext, dt: number): void {
@@ -784,6 +855,50 @@ export class DeckScene implements IScene {
 
     // Update other ships interpolation
     this.updateOtherShipsInterpolation();
+
+    // Update water field system with ship position and velocity
+    if (this.waterFieldSystem) {
+      const focusWorld = { x: this.renderedShip.x, y: this.renderedShip.y };
+
+      // Calculate ship velocity from interpolation snapshots
+      const shipVelocity = this.calculateShipVelocity();
+
+      const wakeEmitter = {
+        position: { x: this.renderedShip.x, y: this.renderedShip.y },
+        velocity: shipVelocity,
+      };
+
+      this.waterFieldSystem.update(dt, focusWorld, wakeEmitter);
+    }
+
+    // Update ocean renderer
+    if (this.oceanRenderer) {
+      this.oceanRenderer.update(dt);
+    }
+
+    // Update debug mask preview (lazy creation if texture wasn't ready)
+    if (DEBUG_SHOW_MASK_BLUR && this.waterFieldSystem && !this.debugMaskPreview) {
+      // Use the raw mask texture (from canvas) instead of RenderTexture for debugging
+      const maskTexture = this.waterFieldSystem.maskTexture_debug;
+      if (maskTexture) {
+        this.debugMaskPreview = new Sprite(maskTexture);
+        this.debugMaskPreview.width = 200;
+        this.debugMaskPreview.height = 200;
+        this.debugMaskPreview.x = 8;
+        this.debugMaskPreview.y = 40;
+        this.debugMaskPreview.alpha = 1;
+        this.debugMaskPreview.zIndex = 10000;
+        this.container.addChild(this.debugMaskPreview);
+        console.log('🎨 DeckScene: Created debug mask preview');
+      }
+    }
+    // Update texture reference if it changed
+    if (this.debugMaskPreview && this.waterFieldSystem) {
+      const maskTexture = this.waterFieldSystem.maskTexture_debug;
+      if (maskTexture && this.debugMaskPreview.texture !== maskTexture) {
+        this.debugMaskPreview.texture = maskTexture;
+      }
+    }
 
     // Update boarding POI
     this.updateBoardingPOI();

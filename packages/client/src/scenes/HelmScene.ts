@@ -2,7 +2,7 @@ import { Container, Graphics, Text } from 'pixi.js';
 import type { IScene } from '../game/SceneManager';
 import type { GameContext } from '../game/GameContext';
 import { RowingGesture } from '../input/RowingGesture';
-import { INTERP_DELAY_MS, PLAYER_RADIUS, worldTerrain, deckToWorld } from '@plunder-pals/shared';
+import { INTERP_DELAY_MS, PLAYER_RADIUS, worldTerrain, deckToWorld, DEBUG_SHOW_MASK_BLUR, DEBUG_SHOW_WAKE, DEBUG_OVERLAY_ALPHA } from '@plunder-pals/shared';
 import type { WorldData } from '@plunder-pals/shared';
 import { OceanRenderer } from '../world/OceanRenderer';
 import { WorldTerrainRenderer } from '../world/WorldTerrainRenderer';
@@ -13,6 +13,8 @@ import { InterpolationBuffer } from '../net/InterpolationBuffer';
 import { TreasureChestRenderer } from '../world/TreasureChestRenderer';
 import { ShipRenderer } from '../world/ShipRenderer';
 import { applyWorldCamera, type ShipPose } from '../world/ShipCamera';
+import { WorldTerrainSampler } from '../world/terrain/TerrainSampler';
+import { WaterFieldSystem } from '../world/water/WaterFieldSystem';
 
 // Import ship deck data
 import shipDeckData from '../assets/shipDeck.json';
@@ -41,6 +43,7 @@ export class HelmScene implements IScene {
 
   // Rendering
   private oceanRenderer: OceanRenderer | null = null;
+  private waterFieldSystem: WaterFieldSystem | null = null;
   private terrainRenderer: WorldTerrainRenderer | null = null;
   private tilemapRenderer: TilemapRenderer | null = null;
   private poiRenderer: POIRenderer | null = null;
@@ -95,8 +98,13 @@ export class HelmScene implements IScene {
 
     // Create ocean background with grid using OceanRenderer
     // Size ocean to match terrain dimensions (with some padding)
-    const oceanSize = Math.max(worldTerrain.width, worldTerrain.height) * 32 + 1000;
-    this.oceanRenderer = new OceanRenderer({ size: oceanSize });
+    const sampler = new WorldTerrainSampler(worldTerrain);
+    this.waterFieldSystem = new WaterFieldSystem({ sampler, renderer: ctx.app.renderer });
+    this.oceanRenderer = new OceanRenderer(this.waterFieldSystem, {
+      debugShowMaskBlur: DEBUG_SHOW_MASK_BLUR,
+      debugShowWake: DEBUG_SHOW_WAKE,
+      debugOverlayAlpha: DEBUG_OVERLAY_ALPHA,
+    });
     this.worldContainer.addChild(this.oceanRenderer.container);
 
     // Create terrain renderer (islands/landmasses) - added after ocean so terrain renders on top
@@ -245,6 +253,10 @@ export class HelmScene implements IScene {
       this.oceanRenderer.destroy();
       this.oceanRenderer = null;
     }
+    if (this.waterFieldSystem) {
+      this.waterFieldSystem.destroy();
+      this.waterFieldSystem = null;
+    }
     if (this.terrainRenderer) {
       this.terrainRenderer.destroy();
       this.terrainRenderer = null;
@@ -318,6 +330,26 @@ export class HelmScene implements IScene {
 
     // Update other ships interpolation
     this.updateOtherShipsInterpolation();
+
+    // Update water field system with ship position and velocity
+    if (this.waterFieldSystem) {
+      const focusWorld = { x: this.renderedShip.x, y: this.renderedShip.y };
+
+      // Calculate ship velocity from interpolation snapshots
+      const shipVelocity = this.calculateShipVelocity();
+
+      const wakeEmitter = {
+        position: { x: this.renderedShip.x, y: this.renderedShip.y },
+        velocity: shipVelocity,
+      };
+
+      this.waterFieldSystem.update(dt, focusWorld, wakeEmitter);
+    }
+
+    // Update ocean renderer
+    if (this.oceanRenderer) {
+      this.oceanRenderer.update(dt);
+    }
 
     // Update remote players
     this.updateRemotePlayers(ctx);
@@ -523,6 +555,38 @@ export class HelmScene implements IScene {
         this.renderedShip = { x: latest.x, y: latest.y, heading: latest.heading };
       }
     }
+  }
+
+  /**
+   * Calculates the ship's velocity from interpolation snapshots.
+   * Used for wake emitter to create directional wake effects.
+   *
+   * @returns Velocity vector { x, y } in world units per second
+   */
+  private calculateShipVelocity(): { x: number; y: number } {
+    // Need at least 2 snapshots to calculate velocity
+    if (this.shipSnapshots.length < 2) {
+      return { x: 0, y: 0 };
+    }
+
+    // Use the two most recent snapshots
+    const len = this.shipSnapshots.length;
+    const latest = this.shipSnapshots[len - 1];
+    const prev = this.shipSnapshots[len - 2];
+
+    // Calculate time delta in seconds
+    const dt = (latest.timestamp - prev.timestamp) / 1000;
+
+    // Sanity check: only calculate if dt is reasonable
+    if (dt <= 0 || dt > 0.5) {
+      return { x: 0, y: 0 };
+    }
+
+    // Calculate velocity components
+    const vx = (latest.x - prev.x) / dt;
+    const vy = (latest.y - prev.y) / dt;
+
+    return { x: vx, y: vy };
   }
 
   /**
