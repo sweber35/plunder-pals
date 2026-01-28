@@ -580,11 +580,11 @@ export class WaterFieldSystem {
 
       // Draw ellipse centered at origin (position is set via x/y)
       stamp.ellipse(0, 0, majorRadius, minorRadius);
-      stamp.fill({ color: 0xffffff, alpha: 0.8 });
+      stamp.fill({ color: 0x000000, alpha: 0.8 });
     } else {
       // Draw a simple circle for low velocity
       stamp.circle(texturePos.x, texturePos.y, radius);
-      stamp.fill({ color: 0xffffff, alpha: 0.6 });
+      stamp.fill({ color: 0x000000, alpha: 0.6 });
     }
 
     return stamp;
