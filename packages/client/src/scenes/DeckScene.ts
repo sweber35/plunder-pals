@@ -149,11 +149,15 @@ export class DeckScene implements IScene {
     // Size ocean to match terrain dimensions (with some padding)
     const sampler = new WorldTerrainSampler(worldTerrain);
     this.waterFieldSystem = new WaterFieldSystem({ sampler, renderer: ctx.app.renderer });
+    // Expose for debugging/export from browser console
+    (window as unknown as { waterFieldSystem: WaterFieldSystem }).waterFieldSystem = this.waterFieldSystem;
     this.oceanRenderer = new OceanRenderer(this.waterFieldSystem, {
       debugShowMaskBlur: DEBUG_SHOW_MASK_BLUR,
       debugShowWake: DEBUG_SHOW_WAKE,
       debugOverlayAlpha: DEBUG_OVERLAY_ALPHA,
     });
+    // Expose ocean renderer for debugging
+    (window as unknown as { oceanRenderer: OceanRenderer }).oceanRenderer = this.oceanRenderer;
     this.worldLayer.addChild(this.oceanRenderer.container);
 
     // Create terrain renderer (islands/landmasses) - added after ocean so terrain renders on top

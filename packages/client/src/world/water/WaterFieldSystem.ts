@@ -14,6 +14,8 @@ import {
   Container,
   BlurFilter,
   Graphics,
+  Filter,
+  GlProgram,
 } from 'pixi.js';
 import type { Renderer } from 'pixi.js';
 import type { Vec2 } from '@plunder-pals/shared';
@@ -27,11 +29,14 @@ import type { TerrainSampler } from '../terrain/TerrainSampler';
 /** Number of tiles in the sliding window (width and height) */
 export const WINDOW_TILES = 256;
 
+/** Pixels per tile in the mask texture (4×4 block per tile for higher resolution) */
+export const MASK_PIXELS_PER_TILE = 4;
+
 /** Mask texture width in pixels */
-export const MASK_TEX_W = WINDOW_TILES;
+export const MASK_TEX_W = WINDOW_TILES * MASK_PIXELS_PER_TILE;
 
 /** Mask texture height in pixels */
-export const MASK_TEX_H = WINDOW_TILES;
+export const MASK_TEX_H = WINDOW_TILES * MASK_PIXELS_PER_TILE;
 
 /** Wake render texture size in pixels (width and height) */
 export const WAKE_RT_SIZE = 512;
@@ -221,6 +226,146 @@ export class WaterFieldSystem {
   }
 
   // ==========================================================================
+  // Export Methods (for shader development)
+  // ==========================================================================
+
+  /**
+   * Exports the raw mask texture as a PNG file download.
+   * Water = white (255,255,255), Land = black (0,0,0)
+   */
+  exportMaskPNG(): void {
+    if (!this._debugCanvas) {
+      console.warn('No mask canvas available to export');
+      return;
+    }
+    this.downloadCanvasAsPNG(this._debugCanvas, 'water-mask.png');
+  }
+
+  /**
+   * Exports the blurred mask RenderTexture as a PNG file download.
+   */
+  exportMaskBlurPNG(): void {
+    if (!this._maskBlurTexture) {
+      console.warn('No blurred mask texture available to export');
+      return;
+    }
+    this.exportRenderTexturePNG(this._maskBlurTexture, 'water-mask-blur.png');
+  }
+
+  /**
+   * Exports the current wake RenderTexture as a PNG file download.
+   */
+  exportWakePNG(): void {
+    const wake = this.wakeTexture;
+    if (!wake) {
+      console.warn('No wake texture available to export');
+      return;
+    }
+    this.exportRenderTexturePNG(wake, 'water-wake.png');
+  }
+
+  /**
+   * Exports all three textures as PNG files.
+   * Convenience method for shader development.
+   */
+  exportAllPNG(): void {
+    this.exportMaskPNG();
+    this.exportMaskBlurPNG();
+    this.exportWakePNG();
+  }
+
+  /**
+   * Helper: Downloads a canvas element as a PNG file.
+   */
+  private downloadCanvasAsPNG(canvas: HTMLCanvasElement, filename: string): void {
+    const link = document.createElement('a');
+    link.download = filename;
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+    console.log(`📥 Exported ${filename}`);
+  }
+
+  /**
+   * Helper: Exports a RenderTexture to PNG by extracting pixels.
+   */
+  private exportRenderTexturePNG(rt: RenderTexture, filename: string): void {
+    // Create a canvas to hold the extracted pixels
+    const canvas = document.createElement('canvas');
+    canvas.width = rt.width;
+    canvas.height = rt.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      console.error('Failed to get 2D context for export');
+      return;
+    }
+
+    // Extract pixels from the RenderTexture using the renderer
+    const pixels = this.renderer.extract.pixels(rt);
+
+    // Create ImageData from the extracted pixels
+    const imageData = ctx.createImageData(rt.width, rt.height);
+    imageData.data.set(pixels.pixels);
+    ctx.putImageData(imageData, 0, 0);
+
+    // Download as PNG
+    this.downloadCanvasAsPNG(canvas, filename);
+  }
+
+  // ==========================================================================
+  // Debug Filters
+  // ==========================================================================
+
+  /**
+   * Creates a debug filter that visualizes alpha as grayscale.
+   * Output: vec3(alpha), alpha = 1.0
+   * Useful for visualizing wake texture which uses alpha for intensity.
+   */
+  createAlphaDebugFilter(): Filter {
+    const fragSource = `
+      precision highp float;
+
+      in vec2 vTextureCoord;
+      uniform sampler2D uTexture;
+
+      void main(void)
+      {
+          vec4 color = texture2D(uTexture, vTextureCoord);
+          gl_FragColor = vec4(vec3(color.a), 1.0);
+      }
+    `;
+
+    return new Filter({
+      glProgram: GlProgram.from({
+        vertex: `
+          in vec2 aPosition;
+          out vec2 vTextureCoord;
+          
+          uniform vec4 uInputSize;
+          uniform vec4 uOutputFrame;
+          uniform vec4 uOutputTexture;
+          
+          vec4 filterVertexPosition(void) {
+            vec2 position = aPosition * uOutputFrame.zw + uOutputFrame.xy;
+            position.x = position.x * (2.0 / uOutputTexture.x) - 1.0;
+            position.y = position.y * (2.0 * uOutputTexture.z / uOutputTexture.y) - uOutputTexture.z;
+            return vec4(position, 0.0, 1.0);
+          }
+          
+          vec2 filterTextureCoord(void) {
+            return aPosition * (uOutputFrame.zw * uInputSize.zw);
+          }
+          
+          void main(void) {
+            gl_Position = filterVertexPosition();
+            vTextureCoord = filterTextureCoord();
+          }
+        `,
+        fragment: fragSource,
+      }),
+    });
+  }
+
+  // ==========================================================================
   // Private Methods
   // ==========================================================================
 
@@ -379,44 +524,51 @@ export class WaterFieldSystem {
   /**
    * Generates the CPU-side mask buffer from terrain data.
    *
-   * Iterates over MASK_TEX_W × MASK_TEX_H pixels and sets:
+   * Iterates over WINDOW_TILES × WINDOW_TILES tiles and writes a
+   * MASK_PIXELS_PER_TILE × MASK_PIXELS_PER_TILE block for each tile:
    * - White (255, 255, 255, 255) for water tiles (tileType === 0)
    * - Black (0, 0, 0, 255) for land tiles (tileType !== 0)
    *
-   * The pixel at (px, py) corresponds to the tile at:
-   *   tx = windowOriginTileX + px
-   *   ty = windowOriginTileY + py
+   * The tile at (tx, ty) corresponds to the pixel block starting at:
+   *   px = (tx - windowOriginTileX) * MASK_PIXELS_PER_TILE
+   *   py = (ty - windowOriginTileY) * MASK_PIXELS_PER_TILE
    */
   private generateMaskBuffer(): void {
     // Calculate the window origin in tile coordinates
     const windowOriginTileX = Math.floor(this._originWorld.x / WORLD_TILE_SIZE);
     const windowOriginTileY = Math.floor(this._originWorld.y / WORLD_TILE_SIZE);
 
-    // Iterate over each pixel in the mask texture
-    for (let py = 0; py < MASK_TEX_H; py++) {
-      for (let px = 0; px < MASK_TEX_W; px++) {
-        // Calculate the corresponding tile coordinate
-        const tx = windowOriginTileX + px;
-        const ty = windowOriginTileY + py;
+    // Iterate over each tile in the window
+    for (let tileY = 0; tileY < WINDOW_TILES; tileY++) {
+      for (let tileX = 0; tileX < WINDOW_TILES; tileX++) {
+        // Calculate the corresponding world tile coordinate
+        const tx = windowOriginTileX + tileX;
+        const ty = windowOriginTileY + tileY;
 
         // Query the terrain sampler to determine if this tile is water
         const isWater = this.sampler.isWater(tx, ty);
 
-        // Calculate the buffer index (RGBA: 4 bytes per pixel)
-        const bufferIndex = (py * MASK_TEX_W + px) * 4;
+        // Determine pixel color
+        const colorValue = isWater ? 255 : 0;
 
-        if (isWater) {
-          // Water: white (255, 255, 255, 255)
-          this.maskBuffer[bufferIndex] = 255; // R
-          this.maskBuffer[bufferIndex + 1] = 255; // G
-          this.maskBuffer[bufferIndex + 2] = 255; // B
-          this.maskBuffer[bufferIndex + 3] = 255; // A
-        } else {
-          // Land: black (0, 0, 0, 255)
-          this.maskBuffer[bufferIndex] = 0; // R
-          this.maskBuffer[bufferIndex + 1] = 0; // G
-          this.maskBuffer[bufferIndex + 2] = 0; // B
-          this.maskBuffer[bufferIndex + 3] = 255; // A
+        // Calculate the top-left pixel of this tile's block
+        const blockStartX = tileX * MASK_PIXELS_PER_TILE;
+        const blockStartY = tileY * MASK_PIXELS_PER_TILE;
+
+        // Write a MASK_PIXELS_PER_TILE × MASK_PIXELS_PER_TILE block
+        for (let by = 0; by < MASK_PIXELS_PER_TILE; by++) {
+          for (let bx = 0; bx < MASK_PIXELS_PER_TILE; bx++) {
+            const px = blockStartX + bx;
+            const py = blockStartY + by;
+
+            // Calculate the buffer index (RGBA: 4 bytes per pixel)
+            const bufferIndex = (py * MASK_TEX_W + px) * 4;
+
+            this.maskBuffer[bufferIndex] = colorValue;     // R
+            this.maskBuffer[bufferIndex + 1] = colorValue; // G
+            this.maskBuffer[bufferIndex + 2] = colorValue; // B
+            this.maskBuffer[bufferIndex + 3] = 255;        // A
+          }
         }
       }
     }

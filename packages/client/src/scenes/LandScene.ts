@@ -142,6 +142,8 @@ export class LandScene implements IScene {
     // Create WaterFieldSystem with terrain sampler
     const sampler = new WorldTerrainSampler(worldTerrain);
     this.waterFieldSystem = new WaterFieldSystem({ sampler, renderer: ctx.app.renderer });
+    // Expose for debugging/export from browser console
+    (window as unknown as { waterFieldSystem: WaterFieldSystem }).waterFieldSystem = this.waterFieldSystem;
 
     // Create ocean renderer with WaterFieldSystem
     this.oceanRenderer = new OceanRenderer(this.waterFieldSystem, {

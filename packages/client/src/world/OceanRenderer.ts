@@ -33,6 +33,7 @@ export class OceanRenderer {
   private options: Required<OceanRendererOptions>;
   private debugMaskOverlay: Sprite | null = null;
   private debugWakeOverlay: Sprite | null = null;
+  private wakeAlphaDebugFilter: Filter | null = null;
 
   /**
    * Creates a new OceanRenderer.
@@ -146,6 +147,10 @@ export class OceanRenderer {
         this.debugWakeOverlay.height = worldSize;
         this.debugWakeOverlay.alpha = alpha;
         this.container.addChild(this.debugWakeOverlay);
+
+        // Apply alpha debug filter to visualize wake intensity as grayscale
+        this.wakeAlphaDebugFilter = this.waterField.createAlphaDebugFilter();
+        this.debugWakeOverlay.filters = [this.wakeAlphaDebugFilter];
       }
     }
   }
@@ -198,6 +203,10 @@ export class OceanRenderer {
         this.debugWakeOverlay = new Sprite(wakeTexture);
         this.debugWakeOverlay.alpha = this.options.debugOverlayAlpha;
         this.container.addChild(this.debugWakeOverlay);
+
+        // Apply alpha debug filter to visualize wake intensity as grayscale
+        this.wakeAlphaDebugFilter = this.waterField.createAlphaDebugFilter();
+        this.debugWakeOverlay.filters = [this.wakeAlphaDebugFilter];
       }
 
       if (this.debugWakeOverlay) {
@@ -221,6 +230,14 @@ export class OceanRenderer {
    */
   getDebugMaskOverlay(): Sprite | null {
     return this.debugMaskOverlay;
+  }
+
+  /**
+   * Returns the debug wake overlay sprite for external access.
+   * Useful for applying debug filters to visualize wake intensity.
+   */
+  getDebugWakeOverlay(): Sprite | null {
+    return this.debugWakeOverlay;
   }
 
   /**
@@ -252,6 +269,7 @@ export class OceanRenderer {
     this.oceanTexture.destroy(true);
     this.debugMaskOverlay?.destroy();
     this.debugWakeOverlay?.destroy();
+    this.wakeAlphaDebugFilter?.destroy();
     this.container.destroy();
   }
 }

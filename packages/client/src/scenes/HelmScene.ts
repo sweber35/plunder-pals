@@ -83,6 +83,9 @@ export class HelmScene implements IScene {
   // Cleanup function for players state subscription
   private unsubscribePlayersState: (() => void) | null = null;
 
+  // Keybind handler for debug exports
+  private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
+
   // Ship renderers for OTHER ships (rendered in world layer)
   private otherShipRenderers: Map<string, ShipRenderer> = new Map();
   // Snapshots for OTHER ships (for interpolation)
@@ -100,6 +103,8 @@ export class HelmScene implements IScene {
     // Size ocean to match terrain dimensions (with some padding)
     const sampler = new WorldTerrainSampler(worldTerrain);
     this.waterFieldSystem = new WaterFieldSystem({ sampler, renderer: ctx.app.renderer });
+    // Expose for debugging/export from browser console
+    (window as unknown as { waterFieldSystem: WaterFieldSystem }).waterFieldSystem = this.waterFieldSystem;
     this.oceanRenderer = new OceanRenderer(this.waterFieldSystem, {
       debugShowMaskBlur: DEBUG_SHOW_MASK_BLUR,
       debugShowWake: DEBUG_SHOW_WAKE,
@@ -201,6 +206,17 @@ export class HelmScene implements IScene {
     // Ship collision debug - uncomment to enable:
     // this.shipCollisionDebug!.visible = true;
 
+    // Set up keybind for debug PNG export (P key)
+    this.keydownHandler = (e: KeyboardEvent) => {
+      if (e.key === 'p' || e.key === 'P') {
+        if (this.waterFieldSystem) {
+          console.log('📸 Exporting water textures via P keybind...');
+          this.waterFieldSystem.exportAllPNG();
+        }
+      }
+    };
+    window.addEventListener('keydown', this.keydownHandler);
+
     // Initial camera update
     this.updateCamera(ctx);
   }
@@ -235,6 +251,11 @@ export class HelmScene implements IScene {
   }
 
   exit(ctx: GameContext): void {
+    // Remove keybind handler
+    if (this.keydownHandler) {
+      window.removeEventListener('keydown', this.keydownHandler);
+      this.keydownHandler = null;
+    }
     // Unsubscribe from ship state updates
     if (this.unsubscribeShipState) {
       this.unsubscribeShipState();
