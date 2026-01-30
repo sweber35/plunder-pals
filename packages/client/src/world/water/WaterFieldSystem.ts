@@ -739,9 +739,12 @@ export class WaterFieldSystem {
         wakeEmitter.velocity.y * wakeEmitter.velocity.y
     );
 
-    // Base stamp radius (in texture pixels)
-    // Scale based on the ratio of wake texture size to world size
-    const baseRadius = 8;
+    // Base stamp radius in world units
+    // A ship wake should be roughly the width of the ship (~40-60 world units radius)
+    // Convert to texture pixels using the world-to-texture scale
+    const wakeWorldRadius = 64; // World units (about 1.25 tiles)
+    const worldToTextureScale = WAKE_RT_SIZE / this._worldSize;
+    const baseRadius = wakeWorldRadius * worldToTextureScale;
     const velocityScale = Math.min(velocityMag / 100, 2); // Cap at 2x scale
     const radius = baseRadius * (1 + velocityScale);
 
