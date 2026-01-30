@@ -208,16 +208,27 @@ The water shader needs camera information to calculate world positions from scre
 |---------|------|-------------|
 | uCenterWorld | vec2 | World coordinate at screen center |
 | uShipHeading | float | Ship heading in radians (0 for north-up) |
-| uScreenSize | vec2 | Screen dimensions in pixels |
+| uScreenSize | vec2 | Screen dimensions in CSS pixels |
 | uZoom | float | Camera zoom level |
+| uResolution | float | Device pixel ratio (render pixels per CSS pixel) |
+| uFilterResolution | float | Filter resolution (0.125 for ocean filter) |
 
 ### Shader World Position Calculation
 
+The shader needs to convert `gl_FragCoord` (filter render pixels) to world position:
+
 ```glsl
-// Screen offset from center
+// gl_FragCoord is in filter render pixels, which is:
+//   screenPos * filterResolution * devicePixelRatio
+// 
+// Convert back to CSS pixels:
+float totalScale = uFilterResolution * uResolution;
+vec2 screenPos = gl_FragCoord.xy / totalScale;
 vec2 screenCenter = uScreenSize * 0.5;
-vec2 screenOffset = gl_FragCoord.xy - screenCenter;
-screenOffset.y = -screenOffset.y;  // Flip Y (gl_FragCoord Y=0 at bottom)
+vec2 screenOffset = screenPos - screenCenter;
+
+// Flip Y (gl_FragCoord Y=0 at bottom, world Y increases downward)
+screenOffset.y = -screenOffset.y;
 
 // Convert to world offset (accounting for zoom)
 vec2 worldOffsetUnrotated = screenOffset / uZoom;
@@ -266,17 +277,17 @@ The WaterFieldSystem generates mask textures for water/land boundaries. It uses 
 
 ### Focus Point Selection
 
-The focus should be the world coordinate at screen center (what's actually visible):
+The focus should be the entity that generates wake effects (ship) or the center of interest:
 
-| Scene | Focus Point |
-|-------|-------------|
-| HelmScene | shipPos (no pan) |
-| DeckScene | computeCenterWorld(ship, panPx, zoom) |
-| LandScene | playerWorldPos |
+| Scene | Focus Point | Reason |
+|-------|-------------|--------|
+| HelmScene | shipPos | Ship generates wake |
+| DeckScene | shipPos | Ship generates wake (not camera center) |
+| LandScene | playerWorldPos | No wake, just window centering |
 
 ```typescript
-// DeckScene example
-const focusWorld = computeCenterWorld(this.renderedShip, this.panPx, DECK_ZOOM);
+// DeckScene example - focus on ship for wake, not camera
+const focusWorld = { x: this.renderedShip.x, y: this.renderedShip.y };
 this.waterFieldSystem.update(dt, focusWorld, wakeEmitter);
 ```
 
@@ -310,7 +321,7 @@ When creating a new scene with world rendering:
    waterShaderFilter.setTime(elapsedTime);
    waterShaderFilter.setWindow(waterFieldSystem.originWorld, waterFieldSystem.worldSize);
    waterShaderFilter.setShipPose(x, y, heading);
-   waterShaderFilter.setScreenSize(screen.width, screen.height);
+   waterShaderFilter.setScreenSize(screen.width, screen.height, renderer.resolution);
    waterShaderFilter.setCenterWorld(centerWorld.x, centerWorld.y);
    waterShaderFilter.setZoom(zoom);
    waterShaderFilter.setTextures(mask, maskBlur, wake);
