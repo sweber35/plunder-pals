@@ -1,4 +1,4 @@
-import { Container, Text, Graphics } from 'pixi.js';
+import { Container, Text, Graphics, Assets } from 'pixi.js';
 import type { IScene } from '../game/SceneManager.js';
 import type { GameContext } from '../game/GameContext.js';
 import { FloatingJoystick, type ActivationZone } from '../input/FloatingJoystick.js';
@@ -15,6 +15,7 @@ import { TreasureChestRenderer } from '../world/TreasureChestRenderer.js';
 import { computeBoardingPOI, type ShipPose } from '../world/BoardingPOI.js';
 import { WorldTerrainSampler } from '../world/terrain/TerrainSampler.js';
 import { WaterFieldSystem } from '../world/water/WaterFieldSystem.js';
+import { WaterShaderFilter } from '../world/water/WaterShaderFilter.js';
 import type { Vec2, POI, DigFailReason } from '@plunder-pals/shared';
 import {
   PLAYER_SPEED,
@@ -27,6 +28,8 @@ import {
   DEBUG_SHOW_MASK_BLUR,
   DEBUG_SHOW_WAKE,
   DEBUG_OVERLAY_ALPHA,
+  DEBUG_WATER_SHADER_ENABLED,
+  DEBUG_WATER_SHADER_MODE,
 } from '@plunder-pals/shared';
 
 // Lerp factor for smooth reconciliation (per second)
@@ -60,6 +63,8 @@ export class LandScene implements IScene {
   private worldLayer: Container | null = null;
   private playerLayer: Container | null = null;
   private waterFieldSystem: WaterFieldSystem | null = null;
+  private waterShaderFilter: WaterShaderFilter | null = null;
+  private elapsedTime: number = 0;
   private oceanRenderer: OceanRenderer | null = null;
   private terrainRenderer: WorldTerrainRenderer | null = null;
   // Map of ship renderers by shipId
@@ -153,6 +158,9 @@ export class LandScene implements IScene {
     });
     this.worldLayer.addChild(this.oceanRenderer.container);
 
+    // Load caustic texture and create water shader filter asynchronously
+    this.initWaterShaderFilter();
+
     // Create terrain renderer
     this.terrainRenderer = new WorldTerrainRenderer(worldTerrain);
     this.worldLayer.addChild(this.terrainRenderer.container);
@@ -227,6 +235,43 @@ export class LandScene implements IScene {
 
     // Initial camera update
     this.updateCamera(ctx, 1.0);
+  }
+
+  /**
+   * Initializes the water shader filter asynchronously.
+   * Loads the caustic texture and creates the filter, then applies it to the ocean renderer.
+   */
+  private async initWaterShaderFilter(): Promise<void> {
+    if (!this.oceanRenderer || !this.waterFieldSystem) return;
+
+    try {
+      // Load caustic texture with repeat wrap mode
+      const causticTexture = await Assets.load('/src/assets/caustic2.png');
+      // PixiJS v8 uses addressMode instead of wrapMode
+      causticTexture.source.style.addressMode = 'repeat';
+
+      // Create water shader filter
+      this.waterShaderFilter = new WaterShaderFilter({
+        causticTexture,
+        debugMode: DEBUG_WATER_SHADER_MODE,
+      });
+
+      // Set initial textures from WaterFieldSystem
+      this.waterShaderFilter.setTextures(
+        this.waterFieldSystem.maskTexture_debug,
+        this.waterFieldSystem.maskBlurTexture,
+        this.waterFieldSystem.wakeTexture
+      );
+
+      // Apply filter to ocean renderer if enabled
+      if (DEBUG_WATER_SHADER_ENABLED) {
+        this.oceanRenderer.setOceanFilter(this.waterShaderFilter.filter);
+      }
+
+      console.log('🌊 LandScene: Water shader filter initialized');
+    } catch (error) {
+      console.error('🌊 LandScene: Failed to initialize water shader filter:', error);
+    }
   }
 
   /**
@@ -610,6 +655,12 @@ export class LandScene implements IScene {
       this.waterFieldSystem = null;
     }
 
+    // Clean up water shader filter
+    if (this.waterShaderFilter) {
+      this.waterShaderFilter.destroy();
+      this.waterShaderFilter = null;
+    }
+
     if (this.terrainRenderer) {
       this.terrainRenderer.destroy();
       this.terrainRenderer = null;
@@ -675,6 +726,22 @@ export class LandScene implements IScene {
 
     // Update ocean renderer
     this.oceanRenderer?.update(dt);
+
+    // Update water shader filter
+    this.elapsedTime += dt;
+    if (this.waterShaderFilter && this.waterFieldSystem) {
+      this.waterShaderFilter.setTime(this.elapsedTime);
+      this.waterShaderFilter.setWindow(
+        this.waterFieldSystem.originWorld,
+        this.waterFieldSystem.worldSize
+      );
+      // Refresh textures (wake changes each frame)
+      this.waterShaderFilter.setTextures(
+        this.waterFieldSystem.maskTexture_debug,
+        this.waterFieldSystem.maskBlurTexture,
+        this.waterFieldSystem.wakeTexture
+      );
+    }
 
     // Update boarding POI
     this.updateBoardingPOI();

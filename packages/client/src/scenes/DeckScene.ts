@@ -1,4 +1,4 @@
-import { Container, Text, Graphics, Sprite } from 'pixi.js';
+import { Container, Text, Graphics, Sprite, Assets } from 'pixi.js';
 import type { IScene } from '../game/SceneManager';
 import type { GameContext } from '../game/GameContext';
 import { TilemapRenderer } from '../world/TilemapRenderer';
@@ -9,7 +9,7 @@ import { FloatingJoystick, type ActivationZone } from '../input/FloatingJoystick
 import { POIProximityDetector, type RuntimePOI } from '../input/POIProximityDetector';
 import { InterpolationBuffer } from '../net/InterpolationBuffer';
 import type { WorldData, Vec2, POI } from '@plunder-pals/shared';
-import { PLAYER_SPEED, PLAYER_RADIUS, TILE_SIZE, SNAP_THRESHOLD, INTERP_DELAY_MS, worldTerrain, deckToWorld, DEBUG_SHOW_MASK_BLUR, DEBUG_SHOW_WAKE, DEBUG_OVERLAY_ALPHA } from '@plunder-pals/shared';
+import { PLAYER_SPEED, PLAYER_RADIUS, TILE_SIZE, SNAP_THRESHOLD, INTERP_DELAY_MS, worldTerrain, deckToWorld, DEBUG_SHOW_MASK_BLUR, DEBUG_SHOW_WAKE, DEBUG_OVERLAY_ALPHA, DEBUG_WATER_SHADER_ENABLED, DEBUG_WATER_SHADER_MODE } from '@plunder-pals/shared';
 import { OceanRenderer } from '../world/OceanRenderer';
 import { WorldTerrainRenderer } from '../world/WorldTerrainRenderer';
 import { TreasureChestRenderer } from '../world/TreasureChestRenderer';
@@ -18,6 +18,7 @@ import { applyWorldCamera, type ShipPose } from '../world/ShipCamera';
 import { computeBoardingPOI } from '../world/BoardingPOI';
 import { WorldTerrainSampler } from '../world/terrain/TerrainSampler';
 import { WaterFieldSystem } from '../world/water/WaterFieldSystem';
+import { WaterShaderFilter } from '../world/water/WaterShaderFilter';
 
 // Import the hardcoded ship deck data
 import shipDeckData from '../assets/shipDeck.json';
@@ -64,6 +65,8 @@ export class DeckScene implements IScene {
   private deckLayer: Container | null = null;
   private oceanRenderer: OceanRenderer | null = null;
   private waterFieldSystem: WaterFieldSystem | null = null;
+  private waterShaderFilter: WaterShaderFilter | null = null;
+  private elapsedTime: number = 0;
   private terrainRenderer: WorldTerrainRenderer | null = null;
   private treasureChestRenderer: TreasureChestRenderer | null = null;
 
@@ -143,6 +146,7 @@ export class DeckScene implements IScene {
 
     // Create world layer (behind) - shows ocean/grid, rotates with ship heading
     this.worldLayer = new Container();
+    this.worldLayer.sortableChildren = true; // Enable zIndex sorting
     this.container.addChild(this.worldLayer);
 
     // Create ocean renderer and add to world layer
@@ -152,13 +156,17 @@ export class DeckScene implements IScene {
     // Expose for debugging/export from browser console
     (window as unknown as { waterFieldSystem: WaterFieldSystem }).waterFieldSystem = this.waterFieldSystem;
     this.oceanRenderer = new OceanRenderer(this.waterFieldSystem, {
-      debugShowMaskBlur: DEBUG_SHOW_MASK_BLUR,
-      debugShowWake: DEBUG_SHOW_WAKE,
+      // Temporarily disable debug overlays until shader is working
+      debugShowMaskBlur: false,
+      debugShowWake: false,
       debugOverlayAlpha: DEBUG_OVERLAY_ALPHA,
     });
     // Expose ocean renderer for debugging
     (window as unknown as { oceanRenderer: OceanRenderer }).oceanRenderer = this.oceanRenderer;
     this.worldLayer.addChild(this.oceanRenderer.container);
+
+    // Load caustic texture and create water shader filter asynchronously
+    this.initWaterShaderFilter();
 
     // Create terrain renderer (islands/landmasses) - added after ocean so terrain renders on top
     this.terrainRenderer = new WorldTerrainRenderer(worldTerrain);
@@ -233,23 +241,7 @@ export class DeckScene implements IScene {
     this.label.y = 8;
     this.container.addChild(this.label);
 
-    // Create debug mask preview in corner (if debug enabled)
-    if (DEBUG_SHOW_MASK_BLUR && this.waterFieldSystem) {
-      const maskTexture = this.waterFieldSystem.maskTexture_debug;
-      if (maskTexture) {
-        this.debugMaskPreview = new Sprite(maskTexture);
-        this.debugMaskPreview.width = 200;
-        this.debugMaskPreview.height = 200;
-        this.debugMaskPreview.x = 8;
-        this.debugMaskPreview.y = 40;
-        this.debugMaskPreview.alpha = 1;
-        this.debugMaskPreview.zIndex = 10000;
-        this.container.addChild(this.debugMaskPreview);
-        console.log('🎨 DeckScene: Created debug mask preview');
-      } else {
-        console.log('🎨 DeckScene: maskTexture not ready yet');
-      }
-    }
+    // Debug mask preview removed - was for debugging mask texture generation
 
     // Initial camera update (use large dt for instant positioning)
     this.updateCamera(ctx, 1.0);
@@ -339,6 +331,49 @@ export class DeckScene implements IScene {
 
     // Set up POI network listeners
     this.setupPOIListeners(ctx);
+  }
+
+  /**
+   * Initializes the water shader filter asynchronously.
+   * Loads the caustic texture and creates the filter, then applies it to the ocean renderer.
+   */
+  private async initWaterShaderFilter(): Promise<void> {
+    if (!this.oceanRenderer || !this.waterFieldSystem || !this.worldLayer) return;
+
+    console.log('🌊 DeckScene.initWaterShaderFilter: DEBUG_WATER_SHADER_ENABLED =', DEBUG_WATER_SHADER_ENABLED);
+    
+    try {
+      // Load caustic texture
+      const causticTexture = await Assets.load('/src/assets/caustic2.png');
+      
+      // Set wrap mode to repeat for seamless tiling
+      if (causticTexture.source) {
+        causticTexture.source.addressMode = 'repeat';
+      }
+      
+      console.log('🌊 DeckScene: Loaded caustic texture:', causticTexture);
+      
+      // Create the water shader filter
+      this.waterShaderFilter = new WaterShaderFilter({
+        causticTexture,
+        debugMode: DEBUG_WATER_SHADER_MODE, // Use constant from shared
+      });
+      
+      // Set initial window parameters
+      this.waterShaderFilter.setWindow(
+        this.waterFieldSystem.originWorld,
+        this.waterFieldSystem.worldSize
+      );
+      
+      // Apply filter to ocean renderer if enabled
+      if (DEBUG_WATER_SHADER_ENABLED) {
+        this.oceanRenderer.setOceanFilter(this.waterShaderFilter.filter);
+      }
+      
+      console.log('🌊 DeckScene: Water shader filter applied successfully');
+    } catch (error) {
+      console.error('🌊 DeckScene: Failed to initialize water shader filter:', error);
+    }
   }
 
   /**
@@ -808,6 +843,10 @@ export class DeckScene implements IScene {
       this.waterFieldSystem = null;
     }
 
+    // Clean up water shader filter
+    this.waterShaderFilter?.destroy();
+    this.waterShaderFilter = null;
+
     // Clean up terrain renderer
     if (this.terrainRenderer) {
       this.terrainRenderer.destroy();
@@ -880,29 +919,51 @@ export class DeckScene implements IScene {
       this.oceanRenderer.update(dt);
     }
 
-    // Update debug mask preview (lazy creation if texture wasn't ready)
-    if (DEBUG_SHOW_MASK_BLUR && this.waterFieldSystem && !this.debugMaskPreview) {
-      // Use the raw mask texture (from canvas) instead of RenderTexture for debugging
-      const maskTexture = this.waterFieldSystem.maskTexture_debug;
-      if (maskTexture) {
-        this.debugMaskPreview = new Sprite(maskTexture);
-        this.debugMaskPreview.width = 200;
-        this.debugMaskPreview.height = 200;
-        this.debugMaskPreview.x = 8;
-        this.debugMaskPreview.y = 40;
-        this.debugMaskPreview.alpha = 1;
-        this.debugMaskPreview.zIndex = 10000;
-        this.container.addChild(this.debugMaskPreview);
-        console.log('🎨 DeckScene: Created debug mask preview');
-      }
+    // Update water shader filter with time, window, and textures
+    if (this.waterShaderFilter && this.waterFieldSystem) {
+      // Track elapsed time for shader animation
+      this.elapsedTime += dt;
+
+      // Update shader uniforms
+      this.waterShaderFilter.setTime(this.elapsedTime);
+      this.waterShaderFilter.setWindow(
+        this.waterFieldSystem.originWorld,
+        this.waterFieldSystem.worldSize
+      );
+      
+      // Pass ship position and heading for world-space UV calculation
+      this.waterShaderFilter.setShipPose(
+        this.renderedShip.x,
+        this.renderedShip.y,
+        this.renderedShip.heading
+      );
+      
+      // Pass camera pan offset
+      // panPx is in screen pixels, and with DECK_ZOOM=1.0, 1 screen pixel = 1 world unit
+      // The shader needs this offset to compensate for the camera pan
+      // We DON'T normalize by windowSize here - the shader will use it directly
+      this.waterShaderFilter.setCameraOffset(
+        this.panPx.x,
+        this.panPx.y,
+        this.waterFieldSystem.worldSize
+      );
+      
+      // Pass screen size for pixel-to-world ratio calculation
+      // The shader needs this to convert camera pan (in pixels) to UV space
+      this.waterShaderFilter.setScreenSize(
+        ctx.app.screen.width,
+        ctx.app.screen.height
+      );
+      
+      // Refresh textures (wake changes each frame)
+      this.waterShaderFilter.setTextures(
+        this.waterFieldSystem.maskTexture_debug,
+        this.waterFieldSystem.maskBlurTexture,
+        this.waterFieldSystem.wakeTexture
+      );
     }
-    // Update texture reference if it changed
-    if (this.debugMaskPreview && this.waterFieldSystem) {
-      const maskTexture = this.waterFieldSystem.maskTexture_debug;
-      if (maskTexture && this.debugMaskPreview.texture !== maskTexture) {
-        this.debugMaskPreview.texture = maskTexture;
-      }
-    }
+
+    // Update debug mask preview removed
 
     // Update boarding POI
     this.updateBoardingPOI();
@@ -1266,7 +1327,7 @@ export class DeckScene implements IScene {
     this.panPx.y += (desiredPanY - this.panPx.y) * alpha;
 
     // Apply ship-centric camera transform to world layer
-    // World layer rotates with ship heading
+    // World layer rotates with ship heading AND pans with player
     applyWorldCamera(
       this.worldLayer,
       this.renderedShip,

@@ -1,8 +1,8 @@
-import { Container, Graphics, Text } from 'pixi.js';
+import { Container, Graphics, Text, Assets } from 'pixi.js';
 import type { IScene } from '../game/SceneManager';
 import type { GameContext } from '../game/GameContext';
 import { RowingGesture } from '../input/RowingGesture';
-import { INTERP_DELAY_MS, PLAYER_RADIUS, worldTerrain, deckToWorld, DEBUG_SHOW_MASK_BLUR, DEBUG_SHOW_WAKE, DEBUG_OVERLAY_ALPHA } from '@plunder-pals/shared';
+import { INTERP_DELAY_MS, PLAYER_RADIUS, worldTerrain, deckToWorld, DEBUG_SHOW_MASK_BLUR, DEBUG_SHOW_WAKE, DEBUG_OVERLAY_ALPHA, DEBUG_WATER_SHADER_ENABLED, DEBUG_WATER_SHADER_MODE } from '@plunder-pals/shared';
 import type { WorldData } from '@plunder-pals/shared';
 import { OceanRenderer } from '../world/OceanRenderer';
 import { WorldTerrainRenderer } from '../world/WorldTerrainRenderer';
@@ -15,6 +15,7 @@ import { ShipRenderer } from '../world/ShipRenderer';
 import { applyWorldCamera, type ShipPose } from '../world/ShipCamera';
 import { WorldTerrainSampler } from '../world/terrain/TerrainSampler';
 import { WaterFieldSystem } from '../world/water/WaterFieldSystem';
+import { WaterShaderFilter } from '../world/water/WaterShaderFilter';
 
 // Import ship deck data
 import shipDeckData from '../assets/shipDeck.json';
@@ -44,6 +45,8 @@ export class HelmScene implements IScene {
   // Rendering
   private oceanRenderer: OceanRenderer | null = null;
   private waterFieldSystem: WaterFieldSystem | null = null;
+  private waterShaderFilter: WaterShaderFilter | null = null;
+  private elapsedTime: number = 0;
   private terrainRenderer: WorldTerrainRenderer | null = null;
   private tilemapRenderer: TilemapRenderer | null = null;
   private poiRenderer: POIRenderer | null = null;
@@ -111,6 +114,9 @@ export class HelmScene implements IScene {
       debugOverlayAlpha: DEBUG_OVERLAY_ALPHA,
     });
     this.worldContainer.addChild(this.oceanRenderer.container);
+
+    // Load caustic texture and create water shader filter asynchronously
+    this.initWaterShaderFilter();
 
     // Create terrain renderer (islands/landmasses) - added after ocean so terrain renders on top
     this.terrainRenderer = new WorldTerrainRenderer(worldTerrain);
@@ -250,6 +256,43 @@ export class HelmScene implements IScene {
     // Note: We can't easily add text to Graphics, so just use the borders
   }
 
+  /**
+   * Initializes the water shader filter asynchronously.
+   * Loads the caustic texture and creates the filter, then applies it to the ocean renderer.
+   */
+  private async initWaterShaderFilter(): Promise<void> {
+    if (!this.oceanRenderer || !this.waterFieldSystem) return;
+
+    try {
+      // Load caustic texture with repeat wrap mode
+      const causticTexture = await Assets.load('/src/assets/caustic2.png');
+      // PixiJS v8 uses addressMode instead of wrapMode
+      causticTexture.source.style.addressMode = 'repeat';
+
+      // Create water shader filter
+      this.waterShaderFilter = new WaterShaderFilter({
+        causticTexture,
+        debugMode: DEBUG_WATER_SHADER_MODE,
+      });
+
+      // Set initial textures from WaterFieldSystem
+      this.waterShaderFilter.setTextures(
+        this.waterFieldSystem.maskTexture_debug,
+        this.waterFieldSystem.maskBlurTexture,
+        this.waterFieldSystem.wakeTexture
+      );
+
+      // Apply filter to ocean renderer if enabled
+      if (DEBUG_WATER_SHADER_ENABLED) {
+        this.oceanRenderer.setOceanFilter(this.waterShaderFilter.filter);
+      }
+
+      console.log('🌊 HelmScene: Water shader filter initialized');
+    } catch (error) {
+      console.error('🌊 HelmScene: Failed to initialize water shader filter:', error);
+    }
+  }
+
   exit(ctx: GameContext): void {
     // Remove keybind handler
     if (this.keydownHandler) {
@@ -277,6 +320,10 @@ export class HelmScene implements IScene {
     if (this.waterFieldSystem) {
       this.waterFieldSystem.destroy();
       this.waterFieldSystem = null;
+    }
+    if (this.waterShaderFilter) {
+      this.waterShaderFilter.destroy();
+      this.waterShaderFilter = null;
     }
     if (this.terrainRenderer) {
       this.terrainRenderer.destroy();
@@ -370,6 +417,25 @@ export class HelmScene implements IScene {
     // Update ocean renderer
     if (this.oceanRenderer) {
       this.oceanRenderer.update(dt);
+    }
+
+    // Update water shader filter with time, window, and textures
+    if (this.waterShaderFilter && this.waterFieldSystem) {
+      // Track elapsed time for shader animation
+      this.elapsedTime += dt;
+
+      // Update shader uniforms
+      this.waterShaderFilter.setTime(this.elapsedTime);
+      this.waterShaderFilter.setWindow(
+        this.waterFieldSystem.originWorld,
+        this.waterFieldSystem.worldSize
+      );
+      // Refresh textures (wake changes each frame)
+      this.waterShaderFilter.setTextures(
+        this.waterFieldSystem.maskTexture_debug,
+        this.waterFieldSystem.maskBlurTexture,
+        this.waterFieldSystem.wakeTexture
+      );
     }
 
     // Update remote players

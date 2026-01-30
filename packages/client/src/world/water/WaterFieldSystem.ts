@@ -9,6 +9,7 @@
 
 import {
   Texture,
+  TextureSource,
   RenderTexture,
   Sprite,
   Container,
@@ -462,22 +463,14 @@ export class WaterFieldSystem {
     // Generate the mask buffer from terrain data
     this.generateMaskBuffer();
 
-    // Destroy existing texture if it exists
-    if (this.maskTexture) {
-      this.maskTexture.destroy(true);
-      this.maskTexture = null;
-    }
-
-    // Destroy existing sprite if it exists
-    if (this.maskSprite) {
-      this.maskSprite.destroy();
-      this.maskSprite = null;
-    }
-
     // Create a canvas and draw the mask buffer to it
-    const canvas = document.createElement('canvas');
-    canvas.width = MASK_TEX_W;
-    canvas.height = MASK_TEX_H;
+    // Reuse the canvas if it exists
+    if (!this._debugCanvas) {
+      this._debugCanvas = document.createElement('canvas');
+      this._debugCanvas.width = MASK_TEX_W;
+      this._debugCanvas.height = MASK_TEX_H;
+    }
+    const canvas = this._debugCanvas;
     const ctx2d = canvas.getContext('2d');
     if (!ctx2d) {
       console.error('Failed to get 2D context for mask texture');
@@ -489,17 +482,31 @@ export class WaterFieldSystem {
     imageData.data.set(this.maskBuffer);
     ctx2d.putImageData(imageData, 0, 0);
 
-    // Store canvas reference for debugging
-    this._debugCanvas = canvas;
+    // Destroy existing texture and sprite if they exist
+    if (this.maskTexture) {
+      this.maskTexture.destroy(true);
+      this.maskTexture = null;
+    }
+    if (this.maskSprite) {
+      this.maskSprite.destroy();
+      this.maskSprite = null;
+    }
 
-    // Use Texture.from() which is the standard way in Pixi.js v8
-    this.maskTexture = Texture.from(canvas);
+    // Create a new TextureSource from the canvas
+    // This is the PixiJS v8 way to create textures from canvas
+    const source = new TextureSource({
+      resource: canvas,
+      width: MASK_TEX_W,
+      height: MASK_TEX_H,
+    });
+    this.maskTexture = new Texture({ source });
 
     // Create a sprite from the texture for use in blur pass
     this.maskSprite = new Sprite(this.maskTexture);
 
-    console.log('🎨 WaterFieldSystem: Generated mask texture from canvas');
+    console.log('🎨 WaterFieldSystem: Created mask texture from TextureSource');
     console.log('🎨 WaterFieldSystem: maskTexture width:', this.maskTexture.width, 'height:', this.maskTexture.height);
+    console.log('🎨 WaterFieldSystem: source.resource:', source.resource);
   }
 
   // Debug canvas reference
@@ -538,6 +545,13 @@ export class WaterFieldSystem {
     const windowOriginTileX = Math.floor(this._originWorld.x / WORLD_TILE_SIZE);
     const windowOriginTileY = Math.floor(this._originWorld.y / WORLD_TILE_SIZE);
 
+    console.log('🎨 WaterFieldSystem.generateMaskBuffer: windowOriginTile:', windowOriginTileX, windowOriginTileY);
+    console.log('🎨 WaterFieldSystem.generateMaskBuffer: originWorld:', this._originWorld.x, this._originWorld.y);
+
+    // Count water and land tiles for debugging
+    let waterCount = 0;
+    let landCount = 0;
+
     // Iterate over each tile in the window
     for (let tileY = 0; tileY < WINDOW_TILES; tileY++) {
       for (let tileX = 0; tileX < WINDOW_TILES; tileX++) {
@@ -547,6 +561,12 @@ export class WaterFieldSystem {
 
         // Query the terrain sampler to determine if this tile is water
         const isWater = this.sampler.isWater(tx, ty);
+        
+        if (isWater) {
+          waterCount++;
+        } else {
+          landCount++;
+        }
 
         // Determine pixel color
         const colorValue = isWater ? 255 : 0;
@@ -572,6 +592,21 @@ export class WaterFieldSystem {
         }
       }
     }
+
+    console.log('🎨 WaterFieldSystem.generateMaskBuffer: waterTiles:', waterCount, 'landTiles:', landCount);
+    
+    // Debug: Check some specific pixels in the buffer
+    const centerPixelIndex = (MASK_TEX_H / 2 * MASK_TEX_W + MASK_TEX_W / 2) * 4;
+    console.log('🎨 WaterFieldSystem.generateMaskBuffer: center pixel RGBA:', 
+      this.maskBuffer[centerPixelIndex], 
+      this.maskBuffer[centerPixelIndex + 1], 
+      this.maskBuffer[centerPixelIndex + 2], 
+      this.maskBuffer[centerPixelIndex + 3]);
+    
+    // Check corner pixels
+    console.log('🎨 WaterFieldSystem.generateMaskBuffer: top-left pixel R:', this.maskBuffer[0]);
+    console.log('🎨 WaterFieldSystem.generateMaskBuffer: bottom-right pixel R:', 
+      this.maskBuffer[(MASK_TEX_H - 1) * MASK_TEX_W * 4 + (MASK_TEX_W - 1) * 4]);
   }
 
   /**

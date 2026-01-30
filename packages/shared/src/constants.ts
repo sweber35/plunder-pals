@@ -12,9 +12,13 @@ export const TEAMS = ['red', 'blue'] as const;
 export const DEBUG_SAME_TEAM = false;
 
 // Water field debug overlays
-export const DEBUG_SHOW_MASK_BLUR = true;  // Show blurred terrain mask overlay
-export const DEBUG_SHOW_WAKE = true;       // Show wake disturbance texture overlay
-export const DEBUG_OVERLAY_ApLPHA = 0.5;     // Debug overlay transparency (0-1)
+export const DEBUG_SHOW_MASK_BLUR = false;  // Show blurred terrain mask overlay
+export const DEBUG_SHOW_WAKE = false;       // Show wake disturbance texture overlay
+export const DEBUG_OVERLAY_ALPHA = 0.5;     // Debug overlay transparency (0-1)
+
+// Water shader debug settings
+export const DEBUG_WATER_SHADER_ENABLED = true;  // Enable water shader filter on ocean quad
+export const DEBUG_WATER_SHADER_MODE = 0;        // Debug mode (0=normal, 5=caustic raw)
 
 
 // World terrain

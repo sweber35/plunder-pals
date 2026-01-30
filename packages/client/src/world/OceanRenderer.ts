@@ -1,4 +1,4 @@
-import { Container, Filter, Sprite, Texture, TextureSource } from 'pixi.js';
+import { Container, Filter, Graphics, Sprite, Texture, TextureSource } from 'pixi.js';
 import type { WaterFieldSystem } from './water/WaterFieldSystem';
 
 /**
@@ -28,7 +28,7 @@ export interface OceanRendererOptions {
 export class OceanRenderer {
   readonly container: Container;
   private waterField: WaterFieldSystem;
-  private oceanQuad: Sprite;
+  private oceanQuad: Graphics;
   private oceanTexture: Texture;
   private options: Required<OceanRendererOptions>;
   private debugMaskOverlay: Sprite | null = null;
@@ -57,6 +57,10 @@ export class OceanRenderer {
 
     this.container = new Container();
     this.container.sortableChildren = true;
+    
+    // Ensure container is visible
+    this.container.visible = true;
+    this.container.alpha = 1;
 
     // Create the ocean quad texture and sprite
     this.oceanTexture = this.createOceanTexture();
@@ -81,6 +85,8 @@ export class OceanRenderer {
     const g = (color >> 8) & 0xff;
     const b = color & 0xff;
 
+    console.log('🌊 OceanRenderer: Creating ocean texture with color:', color.toString(16), `rgb(${r}, ${g}, ${b})`);
+
     const buffer = new Uint8Array([r, g, b, 255]);
 
     // Create a TextureSource from the buffer
@@ -91,21 +97,36 @@ export class OceanRenderer {
       format: 'rgba8unorm',
     });
 
-    return new Texture({ source });
+    const texture = new Texture({ source });
+    console.log('🌊 OceanRenderer: Ocean texture created:', texture);
+    return texture;
   }
 
   /**
-   * Creates the ocean quad sprite scaled to the water field's world size.
+   * Creates the ocean quad using Graphics for reliable rendering.
    */
-  private createOceanQuad(): Sprite {
-    const sprite = new Sprite(this.oceanTexture);
-
-    // Scale the 1x1 texture to cover the entire world size
+  private createOceanQuad(): Graphics {
     const worldSize = this.waterField.worldSize;
-    sprite.width = worldSize;
-    sprite.height = worldSize;
+    
+    // Use Graphics to draw a filled rectangle
+    // PixiJS v8 uses chained API: graphics.rect().fill()
+    const graphics = new Graphics();
+    
+    // Use a solid fill color - the water shader filter will replace this
+    const fillColor = { color: this.options.oceanColor, alpha: 1 };
+    
+    // Use full world size
+    graphics.rect(0, 0, worldSize, worldSize);
+    graphics.fill(fillColor);
+    
+    // Set zIndex to ensure ocean is at the bottom of worldLayer
+    // Note: worldLayer must have sortableChildren = true for this to work
+    graphics.zIndex = -1000;
 
-    return sprite;
+    console.log('🌊 OceanRenderer: Created ocean quad using Graphics');
+    console.log('🌊 OceanRenderer: worldSize:', worldSize);
+
+    return graphics;
   }
 
   /**
@@ -258,7 +279,23 @@ export class OceanRenderer {
    * @param filter - The filter to apply, or null to remove any existing filter
    */
   setOceanFilter(filter: Filter | null): void {
+    console.log('🌊 OceanRenderer.setOceanFilter:', filter ? 'applying filter' : 'removing filter');
+    console.log('🌊 OceanRenderer: oceanQuad visible:', this.oceanQuad.visible);
+    console.log('🌊 OceanRenderer: oceanQuad alpha:', this.oceanQuad.alpha);
+    
+    // Get the bounds to see what PixiJS thinks the size is
+    const bounds = this.oceanQuad.getBounds();
+    console.log('🌊 OceanRenderer: oceanQuad bounds:', bounds.x, bounds.y, bounds.width, bounds.height);
+    
+    if (filter) {
+      // Note: filter.resolution and filter.padding should already be set by WaterShaderFilter
+      // We just log the values here for debugging
+      console.log('🌊 OceanRenderer: filter resolution:', filter.resolution);
+      console.log('🌊 OceanRenderer: filter padding:', filter.padding);
+    }
+    
     this.oceanQuad.filters = filter ? [filter] : [];
+    console.log('🌊 OceanRenderer: filters applied:', this.oceanQuad.filters?.length ?? 0);
   }
 
   /**
