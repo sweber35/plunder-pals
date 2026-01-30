@@ -32,9 +32,10 @@ uniform vec2 uOriginWorld;    // Mask texture origin in world coordinates
 uniform vec2 uCameraOffset;   // Camera pan offset in screen pixels
 uniform vec2 uShipWorld;      // Ship position in world coordinates
 uniform float uShipHeading;   // Ship heading in radians
-uniform vec2 uScreenSize;     // Screen dimensions in pixels
+uniform vec2 uScreenSize;     // Logical screen dimensions in CSS pixels
 uniform vec2 uCenterWorld;    // World coordinate at screen center (updated every frame)
 uniform float uZoom;          // Camera zoom level (1.0 = normal, <1 = zoomed out)
+uniform float uResolution;    // Device pixel ratio (render pixels per CSS pixel)
 
 // ------------------------------------------------------------
 // Small 2D value-noise (for caustic UV distortion)
@@ -83,12 +84,12 @@ void main() {
     // 2. worldOffset = rotate(+heading) * (screenOffset / zoom)  (convert to world offset)
     // 3. worldPos = centerWorld + worldOffset
     
-    vec2 maskUV = vMaskCoord;
-    
-    // Calculate screen offset from center (in pixels)
-    // gl_FragCoord is in pixels, screen center is at screenSize/2
-    vec2 screenCenter = uScreenSize * 0.5;
-    vec2 screenOffset = gl_FragCoord.xy - screenCenter;
+    // Calculate screen offset from center (in CSS pixels)
+    // gl_FragCoord is in render pixels, so we need to convert to CSS pixels
+    // by dividing by the device pixel ratio (uResolution)
+    vec2 renderCenter = uScreenSize * uResolution * 0.5;
+    vec2 renderOffset = gl_FragCoord.xy - renderCenter;
+    vec2 screenOffset = renderOffset / uResolution;
     
     // Flip Y because gl_FragCoord has Y=0 at bottom, but our world has Y increasing downward
     screenOffset.y = -screenOffset.y;
@@ -110,7 +111,13 @@ void main() {
     vec2 worldPos = uCenterWorld + worldOffset;
 
     // ------------------------------------------------------------
-    // Inputs - use maskUV for mask textures
+    // Calculate mask UV from world position
+    // The mask texture covers the area from originWorld to originWorld + windowSize
+    // ------------------------------------------------------------
+    vec2 maskUV = (worldPos - uOriginWorld) / uWindowSize;
+
+    // ------------------------------------------------------------
+    // Inputs - sample mask textures using calculated maskUV
     // ------------------------------------------------------------
     float maskV = texture(uMask, maskUV).r;      // Water=1, Land=0 (binary-ish)
     float blurV = texture(uMaskBlur, maskUV).r;  // Water~1, Land~0 (blurred falloff near shore)

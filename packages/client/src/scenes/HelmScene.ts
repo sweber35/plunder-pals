@@ -438,10 +438,11 @@ export class HelmScene implements IScene {
         this.renderedShip.heading
       );
       
-      // Pass screen size for pixel-to-world ratio calculation
+      // Pass screen size and resolution for pixel-to-world ratio calculation
       this.waterShaderFilter.setScreenSize(
         ctx.app.screen.width,
-        ctx.app.screen.height
+        ctx.app.screen.height,
+        ctx.app.renderer.resolution
       );
       
       // Pass the world coordinate at screen center

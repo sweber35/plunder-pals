@@ -743,10 +743,11 @@ export class LandScene implements IScene {
         0 // No rotation in land scene
       );
       
-      // Pass screen size
+      // Pass screen size and resolution
       this.waterShaderFilter.setScreenSize(
         ctx.app.screen.width,
-        ctx.app.screen.height
+        ctx.app.screen.height,
+        ctx.app.renderer.resolution
       );
       
       // Calculate the world coordinate at screen center from the smoothed panPx

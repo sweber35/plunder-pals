@@ -928,9 +928,10 @@ export class DeckScene implements IScene {
 
     // Update water field system with ship position and velocity
     if (this.waterFieldSystem) {
-      // Compute the world coordinate at screen center (accounts for deck panning)
-      // This ensures the water field system tracks what's actually visible on screen
-      const focusWorld = computeCenterWorld(this.renderedShip, this.panPx, DECK_ZOOM);
+      // Use ship position as focus for the water field system
+      // This keeps the wake texture centered on the ship, not the camera
+      // The shader will handle the camera offset separately
+      const focusWorld = { x: this.renderedShip.x, y: this.renderedShip.y };
 
       // Calculate ship velocity from interpolation snapshots
       const shipVelocity = this.calculateShipVelocity();
@@ -977,11 +978,12 @@ export class DeckScene implements IScene {
         this.waterFieldSystem.worldSize
       );
       
-      // Pass screen size for pixel-to-world ratio calculation
+      // Pass screen size and resolution for pixel-to-world ratio calculation
       // The shader needs this to convert camera pan (in pixels) to UV space
       this.waterShaderFilter.setScreenSize(
         ctx.app.screen.width,
-        ctx.app.screen.height
+        ctx.app.screen.height,
+        ctx.app.renderer.resolution
       );
       
       // Pass the world coordinate at screen center (updated every frame for smooth tracking)

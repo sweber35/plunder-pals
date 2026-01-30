@@ -110,6 +110,7 @@ export class WaterShaderFilter {
           uScreenSize: { value: new Float32Array([1920, 1080]), type: 'vec2<f32>' },
           uCenterWorld: { value: new Float32Array([0, 0]), type: 'vec2<f32>' },
           uZoom: { value: 1.0, type: 'f32' },
+          uResolution: { value: 1.0, type: 'f32' },
         },
       },
     });
@@ -190,13 +191,15 @@ export class WaterShaderFilter {
    * and we need to know the screen dimensions to convert camera pan (in pixels)
    * to the shader's UV space.
    * 
-   * @param width - Screen width in pixels
-   * @param height - Screen height in pixels
+   * @param width - Logical screen width in CSS pixels
+   * @param height - Logical screen height in CSS pixels
+   * @param resolution - Device pixel ratio (render pixels per CSS pixel)
    */
-  setScreenSize(width: number, height: number): void {
+  setScreenSize(width: number, height: number, resolution: number = 1): void {
     const uniforms = this.filter.resources.waterUniforms.uniforms;
     uniforms.uScreenSize[0] = width;
     uniforms.uScreenSize[1] = height;
+    uniforms.uResolution = resolution;
   }
 
   /**
