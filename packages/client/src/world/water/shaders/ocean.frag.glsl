@@ -33,6 +33,8 @@ uniform vec2 uCameraOffset;   // Camera pan offset in screen pixels
 uniform vec2 uShipWorld;      // Ship position in world coordinates
 uniform float uShipHeading;   // Ship heading in radians
 uniform vec2 uScreenSize;     // Screen dimensions in pixels
+uniform vec2 uCenterWorld;    // World coordinate at screen center (updated every frame)
+uniform float uZoom;          // Camera zoom level (1.0 = normal, <1 = zoomed out)
 
 // ------------------------------------------------------------
 // Small 2D value-noise (for caustic UV distortion)
@@ -68,29 +70,44 @@ float rand01(vec2 cell, float tick) {
 
 void main() {
     // PixiJS filters render only the VISIBLE portion of the object to a texture.
-    // vMaskCoord (aPosition) is 0-1 across this visible portion, NOT the full quad.
+    // gl_FragCoord gives us the actual screen pixel position.
     //
-    // The visible portion is approximately screen-sized (~1920x1080).
-    // The full quad is 8192x8192 world units.
-    // 
-    // To convert camera pan (in screen pixels) to the shader's UV space:
-    // - panPx is in screen pixels
-    // - vMaskCoord spans the visible area (screen-sized)
-    // - worldPos = uOriginWorld + maskUV * uWindowSize
-    // - So 1 unit of maskUV = uWindowSize world units
-    // - And 1 screen pixel of pan = (uWindowSize / uScreenSize) world units
+    // To calculate world position, we need to account for the camera transform:
+    // - uCenterWorld is the world coordinate at screen center (updated every frame)
+    // - The world is rotated by -heading around the ship position
+    // - The world is scaled by zoom (smaller zoom = more world visible)
+    // - gl_FragCoord at screen center corresponds to uCenterWorld
     //
-    // The compensation factor is: uWindowSize / uScreenSize
+    // World position calculation:
+    // 1. screenOffset = gl_FragCoord.xy - screenCenter  (offset from screen center in pixels)
+    // 2. worldOffset = rotate(+heading) * (screenOffset / zoom)  (convert to world offset)
+    // 3. worldPos = centerWorld + worldOffset
     
     vec2 maskUV = vMaskCoord;
     
-    // Base world position from quad UV
-    vec2 baseWorldPos = uOriginWorld + maskUV * uWindowSize;
+    // Calculate screen offset from center (in pixels)
+    // gl_FragCoord is in pixels, screen center is at screenSize/2
+    vec2 screenCenter = uScreenSize * 0.5;
+    vec2 screenOffset = gl_FragCoord.xy - screenCenter;
     
-    // Convert camera offset from screen pixels to world units
-    // The ratio is: how many world units per screen pixel in the filter's UV space
-    vec2 pixelToWorld = vec2(uWindowSize) / uScreenSize;
-    vec2 worldPos = baseWorldPos - uCameraOffset * pixelToWorld;
+    // Flip Y because gl_FragCoord has Y=0 at bottom, but our world has Y increasing downward
+    screenOffset.y = -screenOffset.y;
+    
+    // Convert screen offset to world offset (accounting for zoom)
+    // When zoomed out (zoom < 1), each screen pixel covers more world units
+    vec2 worldOffsetUnrotated = screenOffset / uZoom;
+    
+    // Rotate by ship heading to get world offset
+    // The camera rotates world by -heading, so we rotate back by +heading
+    float cosH = cos(uShipHeading);
+    float sinH = sin(uShipHeading);
+    vec2 worldOffset = vec2(
+        worldOffsetUnrotated.x * cosH - worldOffsetUnrotated.y * sinH,
+        worldOffsetUnrotated.x * sinH + worldOffsetUnrotated.y * cosH
+    );
+    
+    // Calculate world position: camera center + rotated offset
+    vec2 worldPos = uCenterWorld + worldOffset;
 
     // ------------------------------------------------------------
     // Inputs - use maskUV for mask textures

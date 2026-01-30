@@ -108,6 +108,8 @@ export class WaterShaderFilter {
           uShipWorld: { value: new Float32Array([0, 0]), type: 'vec2<f32>' },
           uShipHeading: { value: 0, type: 'f32' },
           uScreenSize: { value: new Float32Array([1920, 1080]), type: 'vec2<f32>' },
+          uCenterWorld: { value: new Float32Array([0, 0]), type: 'vec2<f32>' },
+          uZoom: { value: 1.0, type: 'f32' },
         },
       },
     });
@@ -195,6 +197,31 @@ export class WaterShaderFilter {
     const uniforms = this.filter.resources.waterUniforms.uniforms;
     uniforms.uScreenSize[0] = width;
     uniforms.uScreenSize[1] = height;
+  }
+
+  /**
+   * Update the world coordinate at screen center.
+   * This is computed from the ship pose and camera pan, and must be updated every frame
+   * for smooth camera tracking.
+   * 
+   * @param centerX - World X coordinate at screen center
+   * @param centerY - World Y coordinate at screen center
+   */
+  setCenterWorld(centerX: number, centerY: number): void {
+    const uniforms = this.filter.resources.waterUniforms.uniforms;
+    uniforms.uCenterWorld[0] = centerX;
+    uniforms.uCenterWorld[1] = centerY;
+  }
+
+  /**
+   * Update the camera zoom level.
+   * This affects how screen pixels map to world units.
+   * 
+   * @param zoom - Zoom level (1.0 = normal, <1 = zoomed out, >1 = zoomed in)
+   */
+  setZoom(zoom: number): void {
+    const uniforms = this.filter.resources.waterUniforms.uniforms;
+    uniforms.uZoom = zoom;
   }
 
   /**

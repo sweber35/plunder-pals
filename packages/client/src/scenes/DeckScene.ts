@@ -37,6 +37,33 @@ const PAN_LERP_RATE = 12;
 const DECK_ZOOM = 1.0;
 
 /**
+ * Rotate a 2D vector by an angle (radians)
+ */
+function rotate(v: { x: number; y: number }, ang: number): { x: number; y: number } {
+  const c = Math.cos(ang);
+  const s = Math.sin(ang);
+  return { x: v.x * c - v.y * s, y: v.x * s + v.y * c };
+}
+
+/**
+ * Compute the world coordinate that is currently at screen center.
+ * This accounts for camera pan when the player walks on deck.
+ * 
+ * The camera transform is: screen = screenCenter + panPx + rotate(-heading) * (world - shipPos) * zoom
+ * Solving for the world point at screenCenter gives us:
+ * centerWorld = shipPos - rotate(+heading) * (panPx / zoom)
+ */
+function computeCenterWorld(
+  ship: { x: number; y: number; heading: number },
+  panPx: { x: number; y: number },
+  zoom: number
+): { x: number; y: number } {
+  const panWorld = { x: panPx.x / zoom, y: panPx.y / zoom };
+  const r = rotate(panWorld, ship.heading);
+  return { x: ship.x - r.x, y: ship.y - r.y };
+}
+
+/**
  * Ship state snapshot for interpolation
  */
 interface ShipSnapshot {
@@ -901,7 +928,9 @@ export class DeckScene implements IScene {
 
     // Update water field system with ship position and velocity
     if (this.waterFieldSystem) {
-      const focusWorld = { x: this.renderedShip.x, y: this.renderedShip.y };
+      // Compute the world coordinate at screen center (accounts for deck panning)
+      // This ensures the water field system tracks what's actually visible on screen
+      const focusWorld = computeCenterWorld(this.renderedShip, this.panPx, DECK_ZOOM);
 
       // Calculate ship velocity from interpolation snapshots
       const shipVelocity = this.calculateShipVelocity();
@@ -954,6 +983,14 @@ export class DeckScene implements IScene {
         ctx.app.screen.width,
         ctx.app.screen.height
       );
+      
+      // Pass the world coordinate at screen center (updated every frame for smooth tracking)
+      // This is computed from ship pose and camera pan
+      const centerWorld = computeCenterWorld(this.renderedShip, this.panPx, DECK_ZOOM);
+      this.waterShaderFilter.setCenterWorld(centerWorld.x, centerWorld.y);
+      
+      // Pass the zoom level
+      this.waterShaderFilter.setZoom(DECK_ZOOM);
       
       // Refresh textures (wake changes each frame)
       this.waterShaderFilter.setTextures(

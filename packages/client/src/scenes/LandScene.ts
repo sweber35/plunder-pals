@@ -735,6 +735,32 @@ export class LandScene implements IScene {
         this.waterFieldSystem.originWorld,
         this.waterFieldSystem.worldSize
       );
+      
+      // LandScene has north-up camera (no rotation), so heading is 0
+      this.waterShaderFilter.setShipPose(
+        this.localPlayerPosition.x,
+        this.localPlayerPosition.y,
+        0 // No rotation in land scene
+      );
+      
+      // Pass screen size
+      this.waterShaderFilter.setScreenSize(
+        ctx.app.screen.width,
+        ctx.app.screen.height
+      );
+      
+      // Calculate the world coordinate at screen center from the smoothed panPx
+      // Camera transform: worldLayer.position = panPx, so screen center maps to:
+      // centerWorld = (screenCenter - panPx) / zoom
+      const screenCenterX = ctx.app.screen.width / 2;
+      const screenCenterY = ctx.app.screen.height / 2;
+      const centerWorldX = (screenCenterX - this.panPx.x) / LAND_ZOOM;
+      const centerWorldY = (screenCenterY - this.panPx.y) / LAND_ZOOM;
+      this.waterShaderFilter.setCenterWorld(centerWorldX, centerWorldY);
+      
+      // Pass the zoom level
+      this.waterShaderFilter.setZoom(LAND_ZOOM);
+      
       // Refresh textures (wake changes each frame)
       this.waterShaderFilter.setTextures(
         this.waterFieldSystem.maskTexture_debug,

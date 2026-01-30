@@ -430,6 +430,30 @@ export class HelmScene implements IScene {
         this.waterFieldSystem.originWorld,
         this.waterFieldSystem.worldSize
       );
+      
+      // Pass ship position and heading for world-space UV calculation
+      this.waterShaderFilter.setShipPose(
+        this.renderedShip.x,
+        this.renderedShip.y,
+        this.renderedShip.heading
+      );
+      
+      // Pass screen size for pixel-to-world ratio calculation
+      this.waterShaderFilter.setScreenSize(
+        ctx.app.screen.width,
+        ctx.app.screen.height
+      );
+      
+      // Pass the world coordinate at screen center
+      // In HelmScene, panPx is always (0,0), so centerWorld === shipPos
+      this.waterShaderFilter.setCenterWorld(
+        this.renderedShip.x,
+        this.renderedShip.y
+      );
+      
+      // Pass the zoom level
+      this.waterShaderFilter.setZoom(this.zoomScale);
+      
       // Refresh textures (wake changes each frame)
       this.waterShaderFilter.setTextures(
         this.waterFieldSystem.maskTexture_debug,
