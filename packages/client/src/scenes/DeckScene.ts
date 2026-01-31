@@ -99,6 +99,14 @@ export class DeckScene implements IScene {
   private terrainRenderer: WorldTerrainRenderer | null = null;
   private treasureChestRenderer: TreasureChestRenderer | null = null;
 
+  // Wake trail buffer - stores recent ship positions for procedural wake rendering
+  private wakeTrail: Array<{ x: number; y: number; heading: number }> = [];
+  private readonly maxWakeTrailPoints = 32;
+  private wakeTrailAccumulator = 0;  // Time accumulator for spacing trail points
+  private readonly wakeTrailInterval = 0.05;  // Seconds between trail points (20 per second)
+  private wakeDecayTimer = 0;  // Timer for gradual wake decay when stationary
+  private lastShipPos = { x: 0, y: 0 };  // Track last ship position for movement detection
+
   // Camera pan offset (smoothed)
   private panPx: Vec2 = { x: 0, y: 0 };
 
@@ -951,15 +959,14 @@ export class DeckScene implements IScene {
       // The shader will handle the camera offset separately
       const focusWorld = { x: this.renderedShip.x, y: this.renderedShip.y };
 
-      // Calculate ship velocity from interpolation snapshots
-      const shipVelocity = this.calculateShipVelocity();
+      // OLD texture-based wake disabled - using trail buffer approach instead
+      // const shipVelocity = this.calculateShipVelocity();
+      // const wakeEmitter = {
+      //   position: { x: this.renderedShip.x, y: this.renderedShip.y },
+      //   velocity: shipVelocity,
+      // };
 
-      const wakeEmitter = {
-        position: { x: this.renderedShip.x, y: this.renderedShip.y },
-        velocity: shipVelocity,
-      };
-
-      this.waterFieldSystem.update(dt, focusWorld, wakeEmitter);
+      this.waterFieldSystem.update(dt, focusWorld);  // No wakeEmitter = no texture stamps
     }
 
     // Update ocean renderer
@@ -971,6 +978,46 @@ export class DeckScene implements IScene {
     if (this.waterShaderFilter && this.waterFieldSystem) {
       // Track elapsed time for shader animation
       this.elapsedTime += dt;
+
+      // Detect ship movement by comparing to last frame's position
+      const dx = this.renderedShip.x - this.lastShipPos.x;
+      const dy = this.renderedShip.y - this.lastShipPos.y;
+      const moveDistSq = dx * dx + dy * dy;
+      const isMoving = moveDistSq > 0.01;  // More than 0.1 world unit per frame = moving (very sensitive)
+      
+      // Update last position
+      this.lastShipPos.x = this.renderedShip.x;
+      this.lastShipPos.y = this.renderedShip.y;
+
+      // Update wake trail buffer
+      this.wakeTrailAccumulator += dt;
+      if (this.wakeTrailAccumulator >= this.wakeTrailInterval) {
+        this.wakeTrailAccumulator = 0;
+        
+        if (isMoving) {
+          // Ship is moving - add new trail point and reset decay timer
+          this.wakeDecayTimer = 0;
+          this.wakeTrail.unshift({
+            x: this.renderedShip.x,
+            y: this.renderedShip.y,
+            heading: this.renderedShip.heading,
+          });
+          
+          // Trim trail to max length
+          if (this.wakeTrail.length > this.maxWakeTrailPoints) {
+            this.wakeTrail.pop();
+          }
+        } else {
+          // Ship is stationary - increment decay timer and remove points gradually
+          this.wakeDecayTimer += this.wakeTrailInterval;
+          
+          // Remove one point every 0.1 seconds when stationary
+          if (this.wakeDecayTimer >= 0.1 && this.wakeTrail.length > 0) {
+            this.wakeDecayTimer = 0;
+            this.wakeTrail.pop();
+          }
+        }
+      }
 
       // Update shader uniforms
       this.waterShaderFilter.setTime(this.elapsedTime);
@@ -985,6 +1032,9 @@ export class DeckScene implements IScene {
         this.renderedShip.y,
         this.renderedShip.heading
       );
+      
+      // Pass wake trail buffer to shader
+      this.waterShaderFilter.setWakeTrail(this.wakeTrail);
       
       // Pass camera pan offset
       // panPx is in screen pixels, and with DECK_ZOOM=1.0, 1 screen pixel = 1 world unit

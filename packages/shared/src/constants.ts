@@ -9,7 +9,7 @@ export const PLAYER_RADIUS = 12;
 export const TEAMS = ['red', 'blue'] as const;
 
 // Debug flag: when true, all players join same team (red); when false, balance teams
-export const DEBUG_SAME_TEAM = false;
+export const DEBUG_SAME_TEAM = true;
 
 // Water field debug overlays
 export const DEBUG_SHOW_MASK_BLUR = false;  // Show blurred terrain mask overlay
@@ -18,7 +18,7 @@ export const DEBUG_OVERLAY_ALPHA = 0.5;     // Debug overlay transparency (0-1)
 
 // Water shader debug settings
 export const DEBUG_WATER_SHADER_ENABLED = true;  // Enable water shader filter on ocean quad
-export const DEBUG_WATER_SHADER_MODE = 0;        // Debug mode (0=normal, 1=maskV, 2=blurV)
+export const DEBUG_WATER_SHADER_MODE = 15;        // Debug mode (0=normal, 15=trailWake)
 
 
 // World terrain

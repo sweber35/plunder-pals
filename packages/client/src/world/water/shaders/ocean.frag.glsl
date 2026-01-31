@@ -32,6 +32,10 @@ uniform vec2 uCenterWorld;    // World coordinate at screen center
 uniform float uShipHeading;   // Ship heading in radians
 uniform float uZoom;          // Camera zoom level
 
+// Wake trail buffer - array of vec4(x, y, heading, age)
+uniform int uWakeTrailCount;
+uniform vec4 uWakeTrail[32];  // Max 32 trail points
+
 // ------------------------------------------------------------
 // Small 2D value-noise (for caustic UV distortion)
 // ------------------------------------------------------------
@@ -61,6 +65,100 @@ float hash2D(vec2 p) {
 
 float rand01(vec2 cell, float tick) {
     return hash2D(cell + vec2(tick, tick * 131.0));
+}
+
+// ------------------------------------------------------------
+// Wake trail calculation - Kelvin wake pattern
+// ------------------------------------------------------------
+// Calculates wake intensity at a world position based on the trail buffer.
+// Creates a V-shaped Kelvin wake pattern behind each trail point.
+// Only draws wake when there's actual movement (points are separated).
+float calculateWakeFromTrail(vec2 worldPos) {
+    if (uWakeTrailCount < 2) return 0.0;  // Need at least 2 points to show movement
+    
+    float totalWake = 0.0;
+    
+    // Check if the trail shows actual movement (first and second-to-last points are separated)
+    // We use a loop to find the last valid point since we can't index with uniform directly
+    vec2 firstPos = uWakeTrail[0].xy;
+    vec2 lastPos = firstPos;
+    for (int j = 0; j < 32; j++) {
+        if (j >= uWakeTrailCount) break;
+        lastPos = uWakeTrail[j].xy;
+    }
+    float trailLength = length(lastPos - firstPos);
+    
+    // If trail is too short (ship barely moved), fade out the wake proportionally
+    float trailFade = smoothstep(2.0, 10.0, trailLength);
+    if (trailFade < 0.01) return 0.0;
+    
+    for (int i = 0; i < 32; i++) {
+        if (i >= uWakeTrailCount) break;
+        
+        vec4 trailPoint = uWakeTrail[i];
+        vec2 shipPos = trailPoint.xy;
+        float shipHeading = trailPoint.z - 1.5708;  // Subtract 90 degrees (π/2) to align wake behind ship
+        float age = trailPoint.w;  // 0 = newest, 1 = oldest
+        
+        // Vector from ship to current pixel
+        vec2 toPixel = worldPos - shipPos;
+        float dist = length(toPixel);
+        
+        // Skip if too far away (optimization)
+        if (dist > 400.0) continue;
+        
+        // Transform to ship-local coordinates (heading = 0 means ship points right/+X)
+        float cosH = cos(-shipHeading);
+        float sinH = sin(-shipHeading);
+        vec2 localPos = vec2(
+            toPixel.x * cosH - toPixel.y * sinH,
+            toPixel.x * sinH + toPixel.y * cosH
+        );
+        
+        // Kelvin wake pattern: V-shape behind the ship
+        // The wake spreads at approximately 19.5 degrees (Kelvin angle)
+        float kelvinAngle = 0.34;  // ~19.5 degrees in radians
+        
+        // Only create wake BEHIND the ship (negative X in local space)
+        if (localPos.x > 20.0) continue;
+        
+        // Distance behind the ship
+        float behindDist = -localPos.x;
+        
+        // Calculate the expected Y position for the V-arms at this distance
+        float expectedY = behindDist * tan(kelvinAngle);
+        
+        // Distance from the V-arm centerline
+        float armDist = abs(abs(localPos.y) - expectedY);
+        
+        // Central wake (stern turbulence) - wider near the ship
+        float centralWidth = 30.0 + behindDist * 0.1;
+        float centralWake = smoothstep(centralWidth, 0.0, abs(localPos.y));
+        centralWake *= smoothstep(300.0, 0.0, behindDist);  // Fade with distance
+        
+        // V-arm wake - thin lines spreading outward
+        float armWidth = 15.0 + behindDist * 0.05;
+        float armWake = smoothstep(armWidth, 0.0, armDist);
+        armWake *= smoothstep(20.0, 50.0, behindDist);  // Start after some distance
+        armWake *= smoothstep(350.0, 100.0, behindDist);  // Fade with distance
+        
+        // Bow wave - circular wave at the front
+        float bowDist = length(localPos - vec2(40.0, 0.0));
+        float bowWake = smoothstep(50.0, 20.0, bowDist);
+        bowWake *= smoothstep(0.0, 30.0, localPos.x + 20.0);  // Only in front
+        
+        // Combine wake components
+        float pointWake = max(centralWake, max(armWake * 0.6, bowWake * 0.8));
+        
+        // Fade based on age (older = less intense)
+        float ageFade = 1.0 - age * 0.8;
+        pointWake *= ageFade;
+        
+        // Accumulate (use max to avoid over-brightening)
+        totalWake = max(totalWake, pointWake);
+    }
+    
+    return clamp(totalWake * trailFade, 0.0, 1.0);
 }
 
 void main() {
@@ -98,7 +196,13 @@ void main() {
     // ------------------------------------------------------------
     float maskV = texture(uMask, maskUV).r;      // Water=1, Land=0 (binary-ish)
     float blurV = texture(uMaskBlur, maskUV).r;  // Water~1, Land~0 (blurred falloff near shore)
-    float wakeV = texture(uWake, maskUV).a;      // Wake intensity stored in ALPHA
+    float wakeV = texture(uWake, maskUV).a;      // Wake intensity stored in ALPHA (legacy texture-based)
+    
+    // Calculate wake from trail buffer (new procedural approach)
+    float trailWake = calculateWakeFromTrail(worldPos);
+    
+    // Combine texture wake and trail wake
+    wakeV = max(wakeV, trailWake);
 
     // Water masks (IMPORTANT: use these to keep effects off land)
     float waterMaskHard = step(0.5, maskV);              // crisp 0/1
@@ -345,6 +449,18 @@ void main() {
     if (uDebugMode == 12) { finalColor = vec4(vec3(caMaskBroad), 1.0); return; }
     if (uDebugMode == 13) { finalColor = vec4(vec3(specFinal), 1.0); return; }
     if (uDebugMode == 14) { finalColor = vec4(maskUV.x, maskUV.y, 0.0, 1.0); return; }
+    if (uDebugMode == 15) { finalColor = vec4(vec3(trailWake), 1.0); return; }  // Trail wake debug
+    if (uDebugMode == 16) {
+        // Debug: show distance to first trail point (normalized to 0-1 over 500 units)
+        if (uWakeTrailCount > 0) {
+            float dist = length(worldPos - uWakeTrail[0].xy);
+            float normalized = clamp(dist / 500.0, 0.0, 1.0);
+            finalColor = vec4(normalized, 1.0 - normalized, 0.0, 1.0);  // Green = close, Red = far
+        } else {
+            finalColor = vec4(0.0, 0.0, 1.0, 1.0);  // Blue = no trail points
+        }
+        return;
+    }
     if (uDebugMode == 99) { finalColor = vec4(1.0, 0.0, 1.0, 1.0); return; }
 
     // ------------------------------------------------------------

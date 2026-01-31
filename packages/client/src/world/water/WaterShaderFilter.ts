@@ -2,6 +2,9 @@ import { Filter, GlProgram, Texture, TextureSource } from 'pixi.js';
 import type { Vec2 } from '@plunder-pals/shared';
 import frag from './shaders/ocean.frag.glsl?raw';
 
+/** Maximum number of wake trail points stored in the shader */
+const MAX_WAKE_TRAIL_POINTS = 32;
+
 // Vertex shader for PixiJS v8 filter
 // We need to calculate mask UVs that align with the world coordinates.
 // 
@@ -110,6 +113,9 @@ export class WaterShaderFilter {
           uCenterWorld: { value: new Float32Array([0, 0]), type: 'vec2<f32>' },
           uShipHeading: { value: 0, type: 'f32' },
           uZoom: { value: 1.0, type: 'f32' },
+          // Wake trail buffer - array of vec4(x, y, heading, age)
+          uWakeTrailCount: { value: 0, type: 'i32' },
+          uWakeTrail: { value: new Float32Array(MAX_WAKE_TRAIL_POINTS * 4), type: 'vec4<f32>', size: MAX_WAKE_TRAIL_POINTS },
         },
       },
     });
@@ -254,6 +260,35 @@ export class WaterShaderFilter {
    */
   setCausticTexture(texture: Texture): void {
     this.filter.resources.uCaustic = texture.source;
+  }
+
+  /**
+   * Update wake trail buffer with ship positions.
+   * Each point is vec4(worldX, worldY, heading, age) where age is 0-1 (0=newest, 1=oldest).
+   * 
+   * @param trail - Array of trail points, newest first
+   */
+  setWakeTrail(trail: Array<{ x: number; y: number; heading: number }>): void {
+    const uniforms = this.filter.resources.waterUniforms.uniforms;
+    const count = Math.min(trail.length, MAX_WAKE_TRAIL_POINTS);
+    uniforms.uWakeTrailCount = count;
+    
+    // Pack trail data into the uniform array
+    // Each point is 4 floats: x, y, heading, age
+    for (let i = 0; i < count; i++) {
+      const point = trail[i];
+      const age = i / Math.max(1, count - 1); // 0 = newest, 1 = oldest
+      const baseIndex = i * 4;
+      uniforms.uWakeTrail[baseIndex] = point.x;
+      uniforms.uWakeTrail[baseIndex + 1] = point.y;
+      uniforms.uWakeTrail[baseIndex + 2] = point.heading;
+      uniforms.uWakeTrail[baseIndex + 3] = age;
+    }
+    
+    // Debug: log first trail point every 60 frames
+    if (count > 0 && Math.random() < 0.016) {
+      console.log('🌊 Wake trail:', count, 'points, first:', trail[0].x.toFixed(0), trail[0].y.toFixed(0));
+    }
   }
 
   /**
