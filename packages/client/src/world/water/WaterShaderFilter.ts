@@ -54,6 +54,8 @@ void main(void) {
 export interface WaterShaderFilterOptions {
   /** Tileable caustic texture for underwater light patterns */
   causticTexture: Texture;
+  /** Contracted caustic texture for bright specular highlights (optional) */
+  causticContractTexture?: Texture;
   /** Debug visualization mode (0 = normal, 1-15 = debug outputs) */
   debugMode?: number;
 }
@@ -95,22 +97,19 @@ export class WaterShaderFilter {
         uMaskBlur: this.fallbackWhiteTexture.source,
         uWake: this.fallbackTransparentTexture.source,
         uCaustic: options.causticTexture.source,
+        uCausticContract: (options.causticContractTexture ?? options.causticTexture).source,
         // Uniform values
         waterUniforms: {
           uTime: { value: 0, type: 'f32' },
           uDebugMode: { value: actualDebugMode, type: 'i32' },
-          uFilterSize: { value: new Float32Array([1024, 1024]), type: 'vec2<f32>' },
-          uWakeTexelSize: { value: new Float32Array([1.0 / 512, 1.0 / 512]), type: 'vec2<f32>' },
-          uWindowSize: { value: 8192, type: 'f32' },
-          uFilterResolution: { value: 0.125, type: 'f32' },
-          uOriginWorld: { value: new Float32Array([0, 0]), type: 'vec2<f32>' },
-          uCameraOffset: { value: new Float32Array([0, 0]), type: 'vec2<f32>' },
-          uShipWorld: { value: new Float32Array([0, 0]), type: 'vec2<f32>' },
-          uShipHeading: { value: 0, type: 'f32' },
           uScreenSize: { value: new Float32Array([1920, 1080]), type: 'vec2<f32>' },
-          uCenterWorld: { value: new Float32Array([0, 0]), type: 'vec2<f32>' },
-          uZoom: { value: 1.0, type: 'f32' },
+          uWakeTexelSize: { value: new Float32Array([1.0 / 512, 1.0 / 512]), type: 'vec2<f32>' },
           uResolution: { value: 1.0, type: 'f32' },
+          uOriginWorld: { value: new Float32Array([0, 0]), type: 'vec2<f32>' },
+          uWindowSize: { value: 8192, type: 'f32' },
+          uCenterWorld: { value: new Float32Array([0, 0]), type: 'vec2<f32>' },
+          uShipHeading: { value: 0, type: 'f32' },
+          uZoom: { value: 1.0, type: 'f32' },
         },
       },
     });
@@ -146,54 +145,23 @@ export class WaterShaderFilter {
 
   /**
    * Update sliding window origin and size uniforms.
-   * Also updates the filter size for screen-space calculations.
    */
   setWindow(origin: Vec2, size: number): void {
-    // Update filter size based on window size and filter resolution
-    // The filter renders at reduced resolution (0.125), so adjust accordingly
-    const filterRes = typeof this.filter.resolution === 'number' ? this.filter.resolution : 1;
-    const filterSize = size * filterRes;
     const uniforms = this.filter.resources.waterUniforms.uniforms;
-    
-    // Log origin changes for debugging
-    const prevOriginX = uniforms.uOriginWorld[0];
-    const prevOriginY = uniforms.uOriginWorld[1];
-    if (prevOriginX !== origin.x || prevOriginY !== origin.y) {
-      console.log('🌊 WaterShaderFilter.setWindow: origin changed from', prevOriginX, prevOriginY, 'to', origin.x, origin.y);
-    }
-    
-    uniforms.uFilterSize[0] = filterSize;
-    uniforms.uFilterSize[1] = filterSize;
-    uniforms.uWindowSize = size;
-    uniforms.uFilterResolution = filterRes;
     uniforms.uOriginWorld[0] = origin.x;
     uniforms.uOriginWorld[1] = origin.y;
+    uniforms.uWindowSize = size;
   }
 
   /**
-   * Update camera offset for correct UV mapping when camera pans.
-   * The offset is in world units (same as screen pixels when zoom=1.0).
-   * 
-   * @param offsetX - Camera X offset in world units
-   * @param offsetY - Camera Y offset in world units
-   * @param _windowSize - Window size (unused, kept for API compatibility)
+   * Update camera offset - kept for API compatibility.
    */
-  setCameraOffset(offsetX: number, offsetY: number, _windowSize: number): void {
-    const uniforms = this.filter.resources.waterUniforms.uniforms;
-    // Store offset directly in world units
-    uniforms.uCameraOffset[0] = offsetX;
-    uniforms.uCameraOffset[1] = offsetY;
+  setCameraOffset(_offsetX: number, _offsetY: number, _windowSize: number): void {
+    // Not used in current shader implementation
   }
 
   /**
    * Update screen size for correct pixel-to-world ratio calculation.
-   * This is needed because PixiJS filters render only the visible portion,
-   * and we need to know the screen dimensions to convert camera pan (in pixels)
-   * to the shader's UV space.
-   * 
-   * @param width - Logical screen width in CSS pixels
-   * @param height - Logical screen height in CSS pixels
-   * @param resolution - Device pixel ratio (render pixels per CSS pixel)
    */
   setScreenSize(width: number, height: number, resolution: number = 1): void {
     const uniforms = this.filter.resources.waterUniforms.uniforms;
@@ -204,11 +172,6 @@ export class WaterShaderFilter {
 
   /**
    * Update the world coordinate at screen center.
-   * This is computed from the ship pose and camera pan, and must be updated every frame
-   * for smooth camera tracking.
-   * 
-   * @param centerX - World X coordinate at screen center
-   * @param centerY - World Y coordinate at screen center
    */
   setCenterWorld(centerX: number, centerY: number): void {
     const uniforms = this.filter.resources.waterUniforms.uniforms;
@@ -218,9 +181,6 @@ export class WaterShaderFilter {
 
   /**
    * Update the camera zoom level.
-   * This affects how screen pixels map to world units.
-   * 
-   * @param zoom - Zoom level (1.0 = normal, <1 = zoomed out, >1 = zoomed in)
    */
   setZoom(zoom: number): void {
     const uniforms = this.filter.resources.waterUniforms.uniforms;
@@ -228,16 +188,10 @@ export class WaterShaderFilter {
   }
 
   /**
-   * Update ship position and heading for world-space UV calculation.
-   * 
-   * @param shipX - Ship X position in world coordinates
-   * @param shipY - Ship Y position in world coordinates
-   * @param heading - Ship heading in radians
+   * Update ship heading for world-space UV calculation.
    */
-  setShipPose(shipX: number, shipY: number, heading: number): void {
+  setShipPose(_shipX: number, _shipY: number, heading: number): void {
     const uniforms = this.filter.resources.waterUniforms.uniforms;
-    uniforms.uShipWorld[0] = shipX;
-    uniforms.uShipWorld[1] = shipY;
     uniforms.uShipHeading = heading;
   }
 

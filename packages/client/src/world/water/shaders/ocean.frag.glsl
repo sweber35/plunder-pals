@@ -1,41 +1,36 @@
 // Water shader adapted for PixiJS v8
-// Using GLSL 300 ES syntax (PixiJS v8 converts internally)
+// Based on original GLSL 450 implementation, converted to GLSL 300 ES
+// Uses world-space UVs for mask textures, screen-space for visual effects
 
 precision highp float;
 
 // Pixi provides these
 in vec2 vTextureCoord;
-in vec2 vMaskCoord;
-in vec2 vFilterCoord;
 uniform sampler2D uTexture;
 
 // Output color (GLSL 300 ES)
 out vec4 finalColor;
-
-// PixiJS filter uniforms (for calculating correct UVs)
-uniform vec4 uOutputFrame;  // x, y, width, height of the filter's output frame
 
 // Custom texture uniforms
 uniform sampler2D uMask;
 uniform sampler2D uMaskBlur;
 uniform sampler2D uWake;
 uniform sampler2D uCaustic;
+uniform sampler2D uCausticContract;  // Contracted caustic for bright highlights
 
 // Custom value uniforms
 uniform float uTime;
 uniform int uDebugMode;
-uniform vec2 uFilterSize;
+uniform vec2 uScreenSize;     // Viewport size
 uniform vec2 uWakeTexelSize;  // 1.0 / wake texture size
-uniform float uWindowSize;    // World size in world units
-uniform float uFilterResolution; // Filter resolution (e.g., 0.125)
+uniform float uResolution;    // Device pixel ratio
+
+// World-space uniforms for mask texture sampling
 uniform vec2 uOriginWorld;    // Mask texture origin in world coordinates
-uniform vec2 uCameraOffset;   // Camera pan offset in screen pixels
-uniform vec2 uShipWorld;      // Ship position in world coordinates
+uniform float uWindowSize;    // World size covered by mask texture
+uniform vec2 uCenterWorld;    // World coordinate at screen center
 uniform float uShipHeading;   // Ship heading in radians
-uniform vec2 uScreenSize;     // Logical screen dimensions in CSS pixels
-uniform vec2 uCenterWorld;    // World coordinate at screen center (updated every frame)
-uniform float uZoom;          // Camera zoom level (1.0 = normal, <1 = zoomed out)
-uniform float uResolution;    // Device pixel ratio (render pixels per CSS pixel)
+uniform float uZoom;          // Camera zoom level
 
 // ------------------------------------------------------------
 // Small 2D value-noise (for caustic UV distortion)
@@ -55,9 +50,8 @@ float noise2D(vec2 p) {
     return mix(a, b, u.x) + (c - a) * u.y * (1.0 - u.x) + (d - b) * u.x * u.y;
 }
 
-
 // ------------------------------------------------------------
-// Float-based hash RNG (replaces uint version for WebGL compatibility)
+// Float-based hash RNG (WebGL compatible replacement for uint hash)
 // ------------------------------------------------------------
 float hash2D(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
@@ -70,36 +64,17 @@ float rand01(vec2 cell, float tick) {
 }
 
 void main() {
-    // PixiJS filters render only the VISIBLE portion of the object to a texture.
-    // gl_FragCoord gives us the actual screen pixel position.
-    //
-    // To calculate world position, we need to account for the camera transform:
-    // - uCenterWorld is the world coordinate at screen center (updated every frame)
-    // - The world is rotated by -heading around the ship position
-    // - The world is scaled by zoom (smaller zoom = more world visible)
-    // - gl_FragCoord at screen center corresponds to uCenterWorld
-    //
-    // World position calculation:
-    // 1. screenOffset = gl_FragCoord.xy - screenCenter  (offset from screen center in pixels)
-    // 2. worldOffset = rotate(+heading) * (screenOffset / zoom)  (convert to world offset)
-    // 3. worldPos = centerWorld + worldOffset
-    
-    // Calculate screen offset from center (in CSS pixels)
-    // gl_FragCoord is in render pixels, so we need to convert to CSS pixels
-    // by dividing by the device pixel ratio (uResolution)
+    // Calculate world position from screen position
+    // This is needed because mask textures are in world-space
     vec2 renderCenter = uScreenSize * uResolution * 0.5;
     vec2 renderOffset = gl_FragCoord.xy - renderCenter;
     vec2 screenOffset = renderOffset / uResolution;
-    
-    // Flip Y because gl_FragCoord has Y=0 at bottom, but our world has Y increasing downward
-    screenOffset.y = -screenOffset.y;
+    screenOffset.y = -screenOffset.y;  // Flip Y
     
     // Convert screen offset to world offset (accounting for zoom)
-    // When zoomed out (zoom < 1), each screen pixel covers more world units
     vec2 worldOffsetUnrotated = screenOffset / uZoom;
     
-    // Rotate by ship heading to get world offset
-    // The camera rotates world by -heading, so we rotate back by +heading
+    // Rotate by ship heading
     float cosH = cos(uShipHeading);
     float sinH = sin(uShipHeading);
     vec2 worldOffset = vec2(
@@ -107,28 +82,28 @@ void main() {
         worldOffsetUnrotated.x * sinH + worldOffsetUnrotated.y * cosH
     );
     
-    // Calculate world position: camera center + rotated offset
+    // World position for mask texture sampling
     vec2 worldPos = uCenterWorld + worldOffset;
-
-    // ------------------------------------------------------------
-    // Calculate mask UV from world position
-    // The mask texture covers the area from originWorld to originWorld + windowSize
-    // ------------------------------------------------------------
     vec2 maskUV = (worldPos - uOriginWorld) / uWindowSize;
+    
+    // Screen-space UV for reference (0-1 across viewport)
+    vec2 screenUV = gl_FragCoord.xy / (uScreenSize * uResolution);
+    
+    // Normalized world UV for visual effects (scales world position to 0-1 range)
+    // This makes effects move with the world, not fixed to screen
+    vec2 worldUV = worldPos / uWindowSize;
 
     // ------------------------------------------------------------
-    // Inputs - sample mask textures using calculated maskUV
+    // Inputs - sample mask textures using world-space maskUV
     // ------------------------------------------------------------
     float maskV = texture(uMask, maskUV).r;      // Water=1, Land=0 (binary-ish)
     float blurV = texture(uMaskBlur, maskUV).r;  // Water~1, Land~0 (blurred falloff near shore)
     float wakeV = texture(uWake, maskUV).a;      // Wake intensity stored in ALPHA
 
-    // DEBUG: Force waterMask to 1.0 to see if effects render
-    // The mask texture might not be binding correctly
+    // Water masks (IMPORTANT: use these to keep effects off land)
     float waterMaskHard = step(0.5, maskV);              // crisp 0/1
     float waterMaskSoft = smoothstep(0.05, 0.25, blurV); // feather near shore
-    // Temporarily force waterMask to 1.0 to debug - the mask values might be inverted or wrong
-    float waterMask     = 1.0; // waterMaskHard * waterMaskSoft;
+    float waterMask     = waterMaskHard * waterMaskSoft; // best of both worlds
 
     // ------------------------------------------------------------
     // LAYER 2.5: Wake-driven flow/normal proxy
@@ -144,25 +119,28 @@ void main() {
     wakeGradMag *= waterMask;
 
     // ------------------------------------------------------------
-    // Base ocean colors
+    // Base ocean colors (muted teal/gray-blue like reference)
     // ------------------------------------------------------------
-    vec3 deep    = vec3(0.02, 0.08, 0.16);
-    vec3 shallow = vec3(0.04, 0.22, 0.35);
+    vec3 deep    = vec3(0.28, 0.38, 0.42);   // Muted gray-teal
+    vec3 shallow = vec3(0.35, 0.48, 0.45);   // Lighter teal-green for shallows
 
     // Shallow->Deep gradient driven by blurV
     float depthFactor = smoothstep(0.68, 0.90, blurV);
     float shallowN    = 1.0 - depthFactor;
     vec3 col = mix(shallow, deep, depthFactor) * waterMask;
 
-
     // ------------------------------------------------------------
-    // LAYER 2: CAUSTICS (tile texture + distortion)
+    // LAYER 2: CAUSTICS - subtle fine web pattern like reference
     // ------------------------------------------------------------
-    const float CAUSTIC_SCALE    = 3.0;
-    const float CAUSTIC_Y_SQUASH = 1.0;
-    const float DISTORT_SCALE    = 3.5;
-    const float DISTORT_STRENGTH = 0.020;
-    const float CAUSTIC_INTENSITY = 0.90;
+    const float CAUSTIC_SCALE    = 32.0;   // Higher = finer web pattern
+    const float CAUSTIC_Y_SQUASH = 1.0;   // leave room for slight angle
+    const float DISTORT_SCALE    = 3.5;   // Size of distortion waves
+    const float DISTORT_STRENGTH = 0.035; // How much caustics wobble
+    const float DISTORT_SPEED    = 0.12;  // Speed of distortion animation
+    const float CAUSTIC_INTENSITY = 0.10;  // Much more subtle than before
+    const float FADE_NOISE_SCALE = 1.5;   // Size of fade patches (larger = bigger patches)
+    const float FADE_NOISE_INTENSITY = 0.8; // How much noise subtracts from alpha (0-1)
+    const float CAUSTIC_SCROLL_SPEED = 0.025; // Speed of caustic texture scrolling (was 0.005-0.008)
 
     float caRaw = 0.0;
     float caAlpha = 0.0;
@@ -170,19 +148,13 @@ void main() {
     float caMaskBroad = 0.0;
 
     {
-        // Use world position for stable distortion noise
-        vec2 uvCaBase = worldPos / uWindowSize + wakeFlow;
+        vec2 uvCaBase = worldUV + wakeFlow;
 
-        // Use absolute world position for stable caustics
-        // The caustic pattern should be fixed in world space, not relative to the window
-        const float CAUSTIC_WORLD_PIXEL_SIZE = 512.0;  // Larger = bigger caustic pattern
-        const float QUANTIZE_SIZE = 16.0;  // Pixelation size in world units (larger = more pixelated)
-        
-        // Quantize world position for pixelated look
-        vec2 quantizedWorldPos = floor(worldPos / QUANTIZE_SIZE) * QUANTIZE_SIZE;
-        
-        // Calculate world-space UV for caustics using quantized position
-        vec2 uvCa = quantizedWorldPos / CAUSTIC_WORLD_PIXEL_SIZE;
+        // Quantized world UV (pixel snapping for retro look)
+        // Use world position quantized to create stable pixelation
+        const float WORLD_PIXEL_SIZE = 3.0;  // World units per "pixel"
+        vec2 quantizedWorld = (floor(worldPos / WORLD_PIXEL_SIZE) + 0.5) * WORLD_PIXEL_SIZE;
+        vec2 uvCa = quantizedWorld / uWindowSize;
         uvCa += wakeFlow;
 
         // Apply optional "angle" squash
@@ -194,75 +166,118 @@ void main() {
         mat2 R1 = mat2(cos(ang1), -sin(ang1), sin(ang1), cos(ang1));
         mat2 R2 = mat2(cos(ang2), -sin(ang2), sin(ang2), cos(ang2));
 
-        // Distortion
-        float n1 = noise2D(uvCaBase * DISTORT_SCALE + vec2( uTime * 0.07, -uTime * 0.05));
-        float n2 = noise2D(uvCaBase * (DISTORT_SCALE * 1.7) + vec2(-uTime * 0.04,  uTime * 0.06));
+        // Scrolling Perlin noise distortion (like video tutorial)
+        float n1 = noise2D(uvCa * DISTORT_SCALE + vec2( uTime * DISTORT_SPEED, -uTime * DISTORT_SPEED * 0.7));
+        float n2 = noise2D(uvCa * (DISTORT_SCALE * 1.5) + vec2(-uTime * DISTORT_SPEED * 0.8,  uTime * DISTORT_SPEED));
         vec2 distort = (vec2(n1, n2) - 0.5) * DISTORT_STRENGTH;
 
-        // Two samples at different scales/speeds
-        // Note: uvCaSq is already in caustic tile space, so we don't multiply by CAUSTIC_SCALE again
-        float CAUSTIC_SCALE2 = 1.37;  // Second layer is 1.37x the first
-        vec2 caUV1 = fract((R1 * uvCaSq) + distort + vec2( 0.02 * uTime,  0.01 * uTime));
-        vec2 caUV2 = fract((R2 * (uvCaSq * CAUSTIC_SCALE2)) + distort + vec2(-0.01 * uTime,  0.02 * uTime));
+        // Two samples at different scales for fine web pattern
+        float CAUSTIC_SCALE2 = CAUSTIC_SCALE * 1.37;
+        vec2 caUV1 = fract((R1 * (uvCaSq * CAUSTIC_SCALE))  + distort + vec2( CAUSTIC_SCROLL_SPEED * uTime,  CAUSTIC_SCROLL_SPEED * 0.6 * uTime));
+        vec2 caUV2 = fract((R2 * (uvCaSq * CAUSTIC_SCALE2)) + distort + vec2(-CAUSTIC_SCROLL_SPEED * 0.7 * uTime,  CAUSTIC_SCROLL_SPEED * uTime));
 
+        // Sample main caustic texture
         float ca1 = texture(uCaustic, caUV1).r;
         float ca2 = texture(uCaustic, caUV2).r;
         float ca = max(ca1, ca2);
         caRaw = ca;
 
-        // Shape/threshold
-        float CA_SHAPE_LO = 0.05;
-        float CA_SHAPE_HI = 0.60;
-        ca = smoothstep(CA_SHAPE_LO, CA_SHAPE_HI, ca);
+        // Sample contracted caustic texture (same UVs) for bright highlights
+        float caContract1 = texture(uCausticContract, caUV1).r;
+        float caContract2 = texture(uCausticContract, caUV2).r;
+        float caContract = max(caContract1, caContract2);
 
-        // Mild gamma lift
-        ca = pow(clamp(ca, 0.0, 1.0), 0.85);
+        // Shape/threshold - tighter range for finer lines
+        float CA_SHAPE_LO = 0.25;
+        float CA_SHAPE_HI = 0.55;
+        ca = smoothstep(CA_SHAPE_LO, CA_SHAPE_HI, ca);
+        
+        // Shape the contracted highlights (tighter threshold for sharper edges)
+        float caContractShaped = smoothstep(0.3, 0.6, caContract);
 
         // Shallow fade
-        float CA_DEEP_MIN    = 0.16;
-        float CA_SHALLOW_POW = 1.20;
+        float CA_DEEP_MIN    = 0.3;
+        float CA_SHALLOW_POW = 1.0;
         float caFade = mix(CA_DEEP_MIN, 1.0, pow(clamp(shallowN, 0.0, 1.0), CA_SHALLOW_POW));
 
         // Ridge mask for spec
-        float caRidge = pow(clamp(ca, 0.0, 1.0), 3.0);
+        float caRidge = pow(clamp(ca, 0.0, 1.0), 2.0);
         caMaskBroad = ca * caFade * waterMask;
         caMaskRidge = caRidge * caFade * waterMask;
         caAlpha = caMaskBroad * CAUSTIC_INTENSITY;
+        
+        // Random fade noise to break up uniformness (like video tutorial)
+        // Subtract Perlin noise from alpha to create organic patches where caustics fade out
+        float fadeNoise = noise2D(worldUV * FADE_NOISE_SCALE + vec2(uTime * 0.02, -uTime * 0.015));
+        caAlpha = clamp(caAlpha - (fadeNoise * FADE_NOISE_INTENSITY * caAlpha), 0.0, 1.0);
+        
+        // Also apply fade to highlight alpha for consistency
+        float highlightFade = clamp(1.0 - (fadeNoise * FADE_NOISE_INTENSITY), 0.0, 1.0);
 
-        // Apply caustics
-        vec3 caColor = vec3(0.12, 0.38, 0.48);
-        col += caColor * caAlpha;
+        // Apply caustics - subtle light tint
+        vec3 caColor = vec3(0.6, 0.7, 0.75);  // Light gray-blue tint
+        vec3 causticLayer = caColor * caAlpha;
+        
+        // Apply contracted caustic highlights - bright white
+        // Use lerp (mix) to blend: where contracted texture is bright, show highlight color
+        const float HIGHLIGHT_INTENSITY = 0.6;  // How much the highlights show through
+        float highlightAlpha = caContractShaped * caFade * waterMask * highlightFade;
+        vec3 highlightColor = vec3(0.765, 0.859, 0.922);//vec3(0.95, 0.98, 1.0);  // Almost white
+        
+        // Lerp between caustic layer and highlight color based on contracted texture
+        vec3 blendedCaustics = mix(causticLayer, highlightColor, highlightAlpha * HIGHLIGHT_INTENSITY);
+        col += blendedCaustics;
     }
 
-
     // ------------------------------------------------------------
-    // LAYER 3: SPECULAR (caustic-pattern-locked + flicker)
+    // LAYER 3: SPECULAR HIGHLIGHTS (tiny pixel sparkles like video)
+    // Two scrolling Perlin noises in opposite directions, 
+    // step function for hard edges, subtract smaller noise to break up,
+    // masked by caustic alpha so sparkles only appear over caustics
     // ------------------------------------------------------------
-    const float SPEC_WORLD_PIXEL_SIZE = 64.0;
-    const float SPEC_INTENSITY      = 0.22;
-    const float SPEC_FLICKER_THRESH = 0.9;
-    const float SPEC_FLICKER_RATE   = 12.0;
+    const float SPEC_NOISE_SCALE = 150.0;    // Very high for tiny features
+    const float SPEC_SCROLL_SPEED = 0.3;     // Fast scrolling for dynamic sparkle
+    const float SPEC_THRESHOLD = 0.92;       // Very high = very few sparkles pass through
+    const float SPEC_BREAKUP_SCALE = 400.0;  // Very high for fine pixel-level breakup
+    const float SPEC_BREAKUP_STRENGTH = 0.80; // Strong breakup to shatter blobs into pixels
+    const float SPEC_INTENSITY = 0.95;       // Bright white sparkles
 
-    float specRand  = 0.0;
-    float specFlick = 0.0;
     float specFinal = 0.0;
 
-    vec2 cell = floor(worldPos / SPEC_WORLD_PIXEL_SIZE);
-    float tick = mod(floor(uTime * SPEC_FLICKER_RATE), 65536.0);
-    specRand  = rand01(cell, tick);
-    specFlick = smoothstep(SPEC_FLICKER_THRESH, 1.0, specRand);
-    specFinal = caMaskRidge * specFlick;
+    {
+        // Pixelate to single pixels (2 world units per pixel for tiny sparkles)
+        const float PIXEL_SIZE = 2.0;
+        vec2 pixelatedWorld = (floor(worldPos / PIXEL_SIZE) + 0.5) * PIXEL_SIZE;
+        vec2 pixelUV = pixelatedWorld / uWindowSize;
+        
+        // Two scrolling noises in OPPOSITE directions
+        float noise1 = noise2D(pixelUV * SPEC_NOISE_SCALE + vec2(uTime * SPEC_SCROLL_SPEED, uTime * SPEC_SCROLL_SPEED * 0.7));
+        float noise2 = noise2D(pixelUV * SPEC_NOISE_SCALE + vec2(-uTime * SPEC_SCROLL_SPEED * 0.8, -uTime * SPEC_SCROLL_SPEED));
+        
+        // Blend the two noises together (creates interference pattern)
+        float blendedNoise = (noise1 + noise2) * 0.5;
+        
+        // Step function for hard edges (creates blob shapes)
+        float specBlobs = step(SPEC_THRESHOLD, blendedNoise);
+        
+        // Subtract smaller noise to break up blobs into tiny sparkles
+        float breakupNoise = noise2D(pixelUV * SPEC_BREAKUP_SCALE + vec2(uTime * 0.08, -uTime * 0.06));
+        float specBroken = specBlobs - (breakupNoise * SPEC_BREAKUP_STRENGTH);
+        specBroken = max(0.0, specBroken);  // Clamp to 0
+        
+        // Mask by caustic alpha - sparkles only appear over caustic pattern
+        specFinal = specBroken * caMaskBroad * waterMask;
+    }
 
-    vec3 specColor = vec3(0.90, 0.96, 1.0);
+    // Bright white sparkles
+    vec3 specColor = vec3(1.0, 1.0, 1.0);
     col += specColor * (specFinal * SPEC_INTENSITY);
 
     // ------------------------------------------------------------
-    // WHOLE-OCEAN MOTION (cheap shimmer)
+    // WHOLE-OCEAN MOTION (very subtle shimmer)
     // ------------------------------------------------------------
-    // Use world position for stable shimmer pattern
-    vec2 shimmerUV = worldPos / 200.0; // Scale world position for shimmer
-    float waves = sin(shimmerUV.x * 40.0 + uTime * 0.5) * sin(shimmerUV.y * 30.0 - uTime * 0.3);
-    col += (waves * 0.015) * waterMask;
+    float waves = sin(worldUV.x * 40.0 + uTime * 0.5) * sin(worldUV.y * 30.0 - uTime * 0.3);
+    col += (waves * 0.008) * waterMask;  // Very subtle
 
     // ------------------------------------------------------------
     // Wake sparkle highlight (subtle)
@@ -272,21 +287,22 @@ void main() {
     col += sparkleColor * sparkle * shallowN;
 
     // ------------------------------------------------------------
-    // Shoreline foam (simplified - no derivatives)
+    // Shoreline foam (band-pass from blurV)
     // ------------------------------------------------------------
     float a0 = 0.40, a1 = 0.48;
     float b0 = 0.52, b1 = 0.60;
+    
+    // Simplified foam without derivatives (dFdx/dFdy not available in PixiJS filters)
     float shoreFoam =
         smoothstep(a0, a1, blurV) *
         (1.0 - smoothstep(b0, b1, blurV));
 
-    // Foam animation - use world position for stable pattern
+    // Foam animation - uses worldUV so foam pattern moves with world
     shoreFoam = pow(shoreFoam, 1.4);
-    vec2 foamUV = worldPos / 150.0; // Scale world position for foam animation
     float breakup =
         0.5 + 0.5 *
-        sin(foamUV.x * 60.0 + uTime * 0.9) *
-        sin(foamUV.y * 45.0 - uTime * 0.7);
+        sin(worldUV.x * 60.0 + uTime * 0.9) *
+        sin(worldUV.y * 45.0 - uTime * 0.7);
     shoreFoam *= 0.70 + 0.30 * breakup;
     float tide = 0.85 + 0.15 * sin(uTime * 0.4);
     shoreFoam *= tide;
@@ -308,7 +324,6 @@ void main() {
     col = mix(col, foamColor, foam * 0.6);
     col += foamColor * (foam * 0.05);
 
-
     // ------------------------------------------------------------
     // DEBUG / OUTPUT MODES (uDebugMode)
     // ------------------------------------------------------------
@@ -326,37 +341,17 @@ void main() {
         return;
     }
     if (uDebugMode == 10) { finalColor = vec4(vec3(caMaskRidge), 1.0); return; }
-    if (uDebugMode == 11) { finalColor = vec4(vec3(specRand), 1.0); return; }
-    if (uDebugMode == 12) { finalColor = vec4(vec3(specFlick), 1.0); return; }
+    if (uDebugMode == 11) { finalColor = vec4(vec3(specFinal), 1.0); return; }
+    if (uDebugMode == 12) { finalColor = vec4(vec3(caMaskBroad), 1.0); return; }
     if (uDebugMode == 13) { finalColor = vec4(vec3(specFinal), 1.0); return; }
     if (uDebugMode == 14) { finalColor = vec4(maskUV.x, maskUV.y, 0.0, 1.0); return; }
-    if (uDebugMode == 15) { finalColor = vec4(vTextureCoord.x, vTextureCoord.y, 0.0, 1.0); return; }
-    if (uDebugMode == 16) { 
-        vec2 normWorldPos = worldPos / uWindowSize;
-        finalColor = vec4(normWorldPos.x, normWorldPos.y, 0.0, 1.0); 
-        return; 
-    }
-    if (uDebugMode == 17) { finalColor = vec4(texture(uMask, maskUV).rgb, 1.0); return; }
-    if (uDebugMode == 18) { finalColor = vec4(texture(uMaskBlur, maskUV).rgb, 1.0); return; }
-    if (uDebugMode == 19) { finalColor = vec4(texture(uMask, vTextureCoord).rgb, 1.0); return; }
-    if (uDebugMode == 20) { finalColor = vec4(vMaskCoord.x, vTextureCoord.x, 0.0, 1.0); return; }
-    if (uDebugMode == 21) {
-        vec2 fragUV = gl_FragCoord.xy / uFilterSize;
-        finalColor = vec4(fragUV.x, fragUV.y, 0.0, 1.0);
-        return;
-    }
-    if (uDebugMode == 22) {
-        vec2 fragUV = gl_FragCoord.xy / uFilterSize;
-        finalColor = vec4(texture(uMask, fragUV).rgb, 1.0);
-        return;
-    }
     if (uDebugMode == 99) { finalColor = vec4(1.0, 0.0, 1.0, 1.0); return; }
 
     // ------------------------------------------------------------
     // FINAL OUTPUT
     // ------------------------------------------------------------
-    // Output water color with alpha based on water mask
-    // Land areas are transparent so the terrain renderer shows through
-    // DEBUG: Force alpha to 1.0 to see shader effects
-    finalColor = vec4(col, 1.0);
+    // Default preview composite with fake land color
+    vec3 landPreview = vec3(0.55, 0.50, 0.38);
+    vec3 preview = mix(landPreview, col, waterMask);
+    finalColor = vec4(preview, 1.0);
 }

@@ -245,14 +245,21 @@ export class LandScene implements IScene {
     if (!this.oceanRenderer || !this.waterFieldSystem) return;
 
     try {
-      // Load caustic texture with repeat wrap mode
-      const causticTexture = await Assets.load('/src/assets/caustic2.png');
+      // Load caustic textures
+      const [causticTexture, causticContractTexture] = await Promise.all([
+        Assets.load('/src/assets/caustic2.png'),
+        Assets.load('/src/assets/caustic-contract.png').catch(() => null),
+      ]);
       // PixiJS v8 uses addressMode instead of wrapMode
       causticTexture.source.style.addressMode = 'repeat';
+      if (causticContractTexture?.source) {
+        causticContractTexture.source.style.addressMode = 'repeat';
+      }
 
       // Create water shader filter
       this.waterShaderFilter = new WaterShaderFilter({
         causticTexture,
+        causticContractTexture: causticContractTexture ?? undefined,
         debugMode: DEBUG_WATER_SHADER_MODE,
       });
 

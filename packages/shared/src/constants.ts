@@ -18,7 +18,7 @@ export const DEBUG_OVERLAY_ALPHA = 0.5;     // Debug overlay transparency (0-1)
 
 // Water shader debug settings
 export const DEBUG_WATER_SHADER_ENABLED = true;  // Enable water shader filter on ocean quad
-export const DEBUG_WATER_SHADER_MODE = 0;        // Debug mode (0=normal, 5=caustic raw)
+export const DEBUG_WATER_SHADER_MODE = 0;        // Debug mode (0=normal, 1=maskV, 2=blurV)
 
 
 // World terrain

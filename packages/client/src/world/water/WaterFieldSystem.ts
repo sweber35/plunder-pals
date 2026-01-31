@@ -9,7 +9,7 @@
 
 import {
   Texture,
-  TextureSource,
+  CanvasSource,
   RenderTexture,
   Sprite,
   Container,
@@ -217,6 +217,8 @@ export class WaterFieldSystem {
     this.maskSprite?.destroy();
     this.wakeContainer.destroy({ children: true });
     this.blurFilter.destroy();
+    this._canvasSource?.destroy();
+    this._canvasSource = null;
 
     // Clear references (sampler, renderer, maskBuffer are used in later tasks)
     // These assignments ensure TypeScript doesn't complain about unused fields
@@ -482,6 +484,14 @@ export class WaterFieldSystem {
     imageData.data.set(this.maskBuffer);
     ctx2d.putImageData(imageData, 0, 0);
 
+    // If we already have a texture, just update the source
+    if (this.maskTexture && this._canvasSource) {
+      // Update the existing canvas source - this re-uploads to GPU
+      this._canvasSource.update();
+      console.log('🎨 WaterFieldSystem: Updated existing mask texture');
+      return;
+    }
+
     // Destroy existing texture and sprite if they exist
     if (this.maskTexture) {
       this.maskTexture.destroy(true);
@@ -492,22 +502,25 @@ export class WaterFieldSystem {
       this.maskSprite = null;
     }
 
-    // Create a new TextureSource from the canvas
-    // This is the PixiJS v8 way to create textures from canvas
-    const source = new TextureSource({
+    // Create a new CanvasSource from the canvas
+    // CanvasSource is specifically designed for HTMLCanvasElement in PixiJS v8
+    this._canvasSource = new CanvasSource({
       resource: canvas,
       width: MASK_TEX_W,
       height: MASK_TEX_H,
     });
-    this.maskTexture = new Texture({ source });
+    this.maskTexture = new Texture({ source: this._canvasSource });
 
     // Create a sprite from the texture for use in blur pass
     this.maskSprite = new Sprite(this.maskTexture);
 
-    console.log('🎨 WaterFieldSystem: Created mask texture from TextureSource');
+    console.log('🎨 WaterFieldSystem: Created mask texture from CanvasSource');
     console.log('🎨 WaterFieldSystem: maskTexture width:', this.maskTexture.width, 'height:', this.maskTexture.height);
-    console.log('🎨 WaterFieldSystem: source.resource:', source.resource);
+    console.log('🎨 WaterFieldSystem: source.resource:', this._canvasSource.resource);
   }
+
+  // Canvas source reference for updates
+  private _canvasSource: CanvasSource | null = null;
 
   // Debug canvas reference
   private _debugCanvas: HTMLCanvasElement | null = null;

@@ -370,19 +370,27 @@ export class DeckScene implements IScene {
     console.log('🌊 DeckScene.initWaterShaderFilter: DEBUG_WATER_SHADER_ENABLED =', DEBUG_WATER_SHADER_ENABLED);
     
     try {
-      // Load caustic texture
-      const causticTexture = await Assets.load('/src/assets/caustic2.png');
+      // Load caustic textures
+      const [causticTexture, causticContractTexture] = await Promise.all([
+        Assets.load('/src/assets/caustic2.png'),
+        Assets.load('/src/assets/caustic-contract.png').catch(() => null), // Optional, fallback to main
+      ]);
       
       // Set wrap mode to repeat for seamless tiling
       if (causticTexture.source) {
         causticTexture.source.addressMode = 'repeat';
       }
+      if (causticContractTexture?.source) {
+        causticContractTexture.source.addressMode = 'repeat';
+      }
       
       console.log('🌊 DeckScene: Loaded caustic texture:', causticTexture);
+      console.log('🌊 DeckScene: Loaded caustic contract texture:', causticContractTexture ?? '(using main)');
       
       // Create the water shader filter
       this.waterShaderFilter = new WaterShaderFilter({
         causticTexture,
+        causticContractTexture: causticContractTexture ?? undefined,
         debugMode: DEBUG_WATER_SHADER_MODE, // Use constant from shared
       });
       
