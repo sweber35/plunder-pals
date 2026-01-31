@@ -161,6 +161,77 @@ float calculateWakeFromTrail(vec2 worldPos) {
     return clamp(totalWake * trailFade, 0.0, 1.0);
 }
 
+// ------------------------------------------------------------
+// Wake wave disturbance - creates ripples parallel to ship velocity
+// ------------------------------------------------------------
+// Returns a UV offset that creates wave-like distortion in the wake area.
+// Waves propagate in the direction the ship was moving.
+vec2 calculateWakeWaveDisturbance(vec2 worldPos, float time) {
+    if (uWakeTrailCount < 2) return vec2(0.0);
+    
+    vec2 totalDisturbance = vec2(0.0);
+    float totalWeight = 0.0;
+    
+    for (int i = 0; i < 32; i++) {
+        if (i >= uWakeTrailCount) break;
+        
+        vec4 trailPoint = uWakeTrail[i];
+        vec2 shipPos = trailPoint.xy;
+        float shipHeading = trailPoint.z - 1.5708;  // Align with wake direction
+        float age = trailPoint.w;
+        
+        vec2 toPixel = worldPos - shipPos;
+        float dist = length(toPixel);
+        
+        if (dist > 300.0) continue;
+        
+        // Transform to ship-local space
+        float cosH = cos(-shipHeading);
+        float sinH = sin(-shipHeading);
+        vec2 localPos = vec2(
+            toPixel.x * cosH - toPixel.y * sinH,
+            toPixel.x * sinH + toPixel.y * cosH
+        );
+        
+        // Only affect area behind ship
+        if (localPos.x > 30.0) continue;
+        
+        float behindDist = -localPos.x;
+        
+        // Wake width expands with distance
+        float wakeWidth = 40.0 + behindDist * 0.3;
+        float lateralFade = smoothstep(wakeWidth, 0.0, abs(localPos.y));
+        float distFade = smoothstep(250.0, 20.0, behindDist);
+        float ageFade = 1.0 - age * 0.9;
+        
+        float weight = lateralFade * distFade * ageFade;
+        if (weight < 0.01) continue;
+        
+        // Create waves that propagate outward from the ship's path
+        // Wave frequency increases with distance (compressed waves)
+        float waveFreq = 0.08 + behindDist * 0.0003;
+        float wavePhase = behindDist * waveFreq + time * 2.5;  // Waves move away from ship (positive time)
+        
+        // Sine wave disturbance perpendicular to ship direction
+        float wave = sin(wavePhase) * 0.5 + 0.5;
+        wave = pow(wave, 1.5);  // Sharpen the wave peaks
+        
+        // Direction of disturbance: perpendicular to ship heading (creates ripple effect)
+        vec2 waveDir = vec2(cos(shipHeading), sin(shipHeading));
+        
+        // Amplitude decreases with distance and age
+        float amplitude = 0.015 * distFade * ageFade;
+        
+        totalDisturbance += waveDir * wave * amplitude * weight;
+        totalWeight += weight;
+    }
+    
+    if (totalWeight > 0.01) {
+        return totalDisturbance / totalWeight;
+    }
+    return vec2(0.0);
+}
+
 void main() {
     // Calculate world position from screen position
     // This is needed because mask textures are in world-space
@@ -261,6 +332,10 @@ void main() {
         vec2 quantizedWorld = (floor(worldPos / WORLD_PIXEL_SIZE) + 0.5) * WORLD_PIXEL_SIZE;
         vec2 uvCa = quantizedWorld / uWindowSize;
         uvCa += wakeFlow;
+        
+        // Add wake wave disturbance - creates ripples parallel to ship velocity
+        vec2 wakeWaveOffset = calculateWakeWaveDisturbance(worldPos, uTime);
+        uvCa += wakeWaveOffset;
 
         // Apply optional "angle" squash
         vec2 uvCaSq = vec2(uvCa.x, uvCa.y * CAUSTIC_Y_SQUASH);
