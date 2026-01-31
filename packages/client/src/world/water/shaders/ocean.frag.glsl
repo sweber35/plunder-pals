@@ -119,13 +119,14 @@ void main() {
     wakeGradMag *= waterMask;
 
     // ------------------------------------------------------------
-    // Base ocean colors (muted teal/gray-blue like reference)
+    // Base ocean colors - more distinct shallow/deep difference
     // ------------------------------------------------------------
-    vec3 deep    = vec3(0.28, 0.38, 0.42);   // Muted gray-teal
-    vec3 shallow = vec3(0.35, 0.48, 0.45);   // Lighter teal-green for shallows
+    vec3 deep    = vec3(0.22, 0.32, 0.38);   // Darker teal for deep water
+    vec3 shallow = vec3(0.45, 0.58, 0.55);   // Noticeably lighter for shallows
 
-    // Shallow->Deep gradient driven by blurV
-    float depthFactor = smoothstep(0.68, 0.90, blurV);
+    // Shallow->Deep gradient driven by blurV (wider range for more visible gradient)
+    // blurV: 0 = land, 1 = deep water, values in between = near shore
+    float depthFactor = smoothstep(0.3, 0.85, blurV);  // Wider range
     float shallowN    = 1.0 - depthFactor;
     vec3 col = mix(shallow, deep, depthFactor) * waterMask;
 
@@ -287,27 +288,24 @@ void main() {
     col += sparkleColor * sparkle * shallowN;
 
     // ------------------------------------------------------------
-    // Shoreline foam (band-pass from blurV)
+    // Shoreline foam - wider, softer band near edges
     // ------------------------------------------------------------
-    float a0 = 0.40, a1 = 0.48;
-    float b0 = 0.52, b1 = 0.60;
-    
-    // Simplified foam without derivatives (dFdx/dFdy not available in PixiJS filters)
-    float shoreFoam =
-        smoothstep(a0, a1, blurV) *
-        (1.0 - smoothstep(b0, b1, blurV));
+    // Wider band-pass for more visible foam (blurV 0.15-0.5 range)
+    float foamStart = smoothstep(0.10, 0.25, blurV);  // Fade in from shore
+    float foamEnd   = smoothstep(0.55, 0.35, blurV);  // Fade out toward deep (reversed)
+    float shoreFoam = foamStart * foamEnd;
 
     // Foam animation - uses worldUV so foam pattern moves with world
-    shoreFoam = pow(shoreFoam, 1.4);
+    shoreFoam = pow(shoreFoam, 1.2);  // Softer falloff
     float breakup =
         0.5 + 0.5 *
         sin(worldUV.x * 60.0 + uTime * 0.9) *
         sin(worldUV.y * 45.0 - uTime * 0.7);
-    shoreFoam *= 0.70 + 0.30 * breakup;
+    shoreFoam *= 0.60 + 0.40 * breakup;
     float tide = 0.85 + 0.15 * sin(uTime * 0.4);
     shoreFoam *= tide;
 
-    const float FOAM_BOOST = 2.0;
+    const float FOAM_BOOST = 1.5;
     shoreFoam = clamp(shoreFoam * FOAM_BOOST, 0.0, 1.0);
     shoreFoam *= waterMask;
 
