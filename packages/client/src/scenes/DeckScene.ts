@@ -105,7 +105,7 @@ export class DeckScene implements IScene {
   private wakeTrailAccumulator = 0;  // Time accumulator for spacing trail points
   private readonly wakeTrailInterval = 0.05;  // Seconds between trail points (20 per second)
   private wakeDecayTimer = 0;  // Timer for gradual wake decay when stationary
-  private lastShipPos = { x: 0, y: 0 };  // Track last ship position for movement detection
+  private lastShipPose = { x: 0, y: 0, heading: 0 };  // Track last ship pose for movement/rotation detection
 
   // Camera pan offset (smoothed)
   private panPx: Vec2 = { x: 0, y: 0 };
@@ -979,15 +979,23 @@ export class DeckScene implements IScene {
       // Track elapsed time for shader animation
       this.elapsedTime += dt;
 
-      // Detect ship movement by comparing to last frame's position
-      const dx = this.renderedShip.x - this.lastShipPos.x;
-      const dy = this.renderedShip.y - this.lastShipPos.y;
+      // Detect ship movement or rotation by comparing to last frame's pose
+      const dx = this.renderedShip.x - this.lastShipPose.x;
+      const dy = this.renderedShip.y - this.lastShipPose.y;
       const moveDistSq = dx * dx + dy * dy;
-      const isMoving = moveDistSq > 0.01;  // More than 0.1 world unit per frame = moving (very sensitive)
       
-      // Update last position
-      this.lastShipPos.x = this.renderedShip.x;
-      this.lastShipPos.y = this.renderedShip.y;
+      // Detect heading change (rotation) - normalize angle difference
+      let dHeading = this.renderedShip.heading - this.lastShipPose.heading;
+      if (dHeading > Math.PI) dHeading -= Math.PI * 2;
+      if (dHeading < -Math.PI) dHeading += Math.PI * 2;
+      const isRotating = Math.abs(dHeading) > 0.005;  // More than ~0.3 degrees per frame
+      
+      const isMoving = moveDistSq > 0.01 || isRotating;  // Either translating or rotating
+      
+      // Update last pose
+      this.lastShipPose.x = this.renderedShip.x;
+      this.lastShipPose.y = this.renderedShip.y;
+      this.lastShipPose.heading = this.renderedShip.heading;
 
       // Update wake trail buffer
       this.wakeTrailAccumulator += dt;
@@ -995,7 +1003,7 @@ export class DeckScene implements IScene {
         this.wakeTrailAccumulator = 0;
         
         if (isMoving) {
-          // Ship is moving - add new trail point and reset decay timer
+          // Ship is moving or rotating - add new trail point and reset decay timer
           this.wakeDecayTimer = 0;
           this.wakeTrail.unshift({
             x: this.renderedShip.x,

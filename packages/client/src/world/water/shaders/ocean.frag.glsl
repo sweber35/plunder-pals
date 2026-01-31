@@ -68,161 +68,228 @@ float rand01(vec2 cell, float tick) {
 }
 
 // ------------------------------------------------------------
-// Wake trail calculation - Kelvin wake pattern
+// Wake trail calculation - Curved wake pattern following ship path
 // ------------------------------------------------------------
 // Calculates wake intensity at a world position based on the trail buffer.
-// Creates a V-shaped Kelvin wake pattern behind each trail point.
-// Only draws wake when there's actual movement (points are separated).
+// Creates a wake pattern that follows the curved path of the ship.
+// Uses segment-based approach to handle turns properly.
 float calculateWakeFromTrail(vec2 worldPos) {
     if (uWakeTrailCount < 2) return 0.0;  // Need at least 2 points to show movement
     
     float totalWake = 0.0;
     
-    // Check if the trail shows actual movement (first and second-to-last points are separated)
-    // We use a loop to find the last valid point since we can't index with uniform directly
+    // Check if the trail shows actual movement or rotation
     vec2 firstPos = uWakeTrail[0].xy;
+    float firstHeading = uWakeTrail[0].z;
     vec2 lastPos = firstPos;
+    float lastHeading = firstHeading;
     for (int j = 0; j < 32; j++) {
         if (j >= uWakeTrailCount) break;
         lastPos = uWakeTrail[j].xy;
+        lastHeading = uWakeTrail[j].z;
     }
     float trailLength = length(lastPos - firstPos);
     
-    // If trail is too short (ship barely moved), fade out the wake proportionally
-    float trailFade = smoothstep(2.0, 10.0, trailLength);
+    // Also check for heading change (rotation without much translation)
+    float headingDiff = abs(lastHeading - firstHeading);
+    if (headingDiff > 3.14159) headingDiff = 6.28318 - headingDiff;
+    float rotationAmount = headingDiff * 50.0;  // Scale rotation to be comparable to distance
+    
+    // Trail is active if there's movement OR rotation
+    float trailActivity = max(trailLength, rotationAmount);
+    float trailFade = smoothstep(2.0, 15.0, trailActivity);
     if (trailFade < 0.01) return 0.0;
     
-    for (int i = 0; i < 32; i++) {
-        if (i >= uWakeTrailCount) break;
+    // Process each segment between consecutive trail points
+    for (int i = 0; i < 31; i++) {
+        if (i >= uWakeTrailCount - 1) break;
         
-        vec4 trailPoint = uWakeTrail[i];
-        vec2 shipPos = trailPoint.xy;
-        float shipHeading = trailPoint.z - 1.5708;  // Subtract 90 degrees (π/2) to align wake behind ship
-        float age = trailPoint.w;  // 0 = newest, 1 = oldest
+        vec4 pointA = uWakeTrail[i];      // Newer point
+        vec4 pointB = uWakeTrail[i + 1];  // Older point
         
-        // Vector from ship to current pixel
-        vec2 toPixel = worldPos - shipPos;
-        float dist = length(toPixel);
+        vec2 posA = pointA.xy;
+        vec2 posB = pointB.xy;
+        float headingA = pointA.z - 1.5708;  // Align wake behind ship
+        float headingB = pointB.z - 1.5708;
+        float ageA = pointA.w;
+        float ageB = pointB.w;
         
-        // Skip if too far away (optimization)
-        if (dist > 400.0) continue;
+        // Find closest point on the segment to worldPos
+        vec2 segDir = posB - posA;
+        float segLen = length(segDir);
         
-        // Transform to ship-local coordinates (heading = 0 means ship points right/+X)
-        float cosH = cos(-shipHeading);
-        float sinH = sin(-shipHeading);
-        vec2 localPos = vec2(
-            toPixel.x * cosH - toPixel.y * sinH,
-            toPixel.x * sinH + toPixel.y * cosH
+        // Handle case where points are very close (spinning in place)
+        if (segLen < 0.5) {
+            // Use radial distance from the point for spinning wake
+            float dist = length(worldPos - posA);
+            float spinWake = smoothstep(120.0, 30.0, dist);  // Increased from 80/20
+            spinWake *= (1.0 - ageA * 0.8);
+            totalWake = max(totalWake, spinWake * 0.7);
+            continue;
+        }
+        
+        vec2 segNorm = segDir / segLen;
+        
+        // Project worldPos onto segment
+        vec2 toWorld = worldPos - posA;
+        float proj = dot(toWorld, segNorm);
+        float t = clamp(proj / segLen, 0.0, 1.0);
+        
+        // Closest point on segment
+        vec2 closestPoint = posA + segNorm * (t * segLen);
+        
+        // Interpolate heading along segment
+        float headingDelta = headingB - headingA;
+        if (headingDelta > 3.14159) headingDelta -= 6.28318;
+        if (headingDelta < -3.14159) headingDelta += 6.28318;
+        float interpHeading = headingA + headingDelta * t;
+        
+        // Interpolate age
+        float interpAge = mix(ageA, ageB, t);
+        
+        // Distance from the wake centerline (perpendicular to segment)
+        vec2 toClosest = worldPos - closestPoint;
+        float perpDist = length(toClosest);
+        
+        // Transform to local coordinates using interpolated heading
+        float cosH = cos(-interpHeading);
+        float sinH = sin(-interpHeading);
+        vec2 localOffset = vec2(
+            toClosest.x * cosH - toClosest.y * sinH,
+            toClosest.x * sinH + toClosest.y * cosH
         );
         
-        // Kelvin wake pattern: V-shape behind the ship
-        // The wake spreads at approximately 19.5 degrees (Kelvin angle)
-        float kelvinAngle = 0.34;  // ~19.5 degrees in radians
+        // Wake width - increased for larger mask
+        float wakeWidth = 60.0 + interpAge * 30.0;  // Increased from 35/20
         
-        // Only create wake BEHIND the ship (negative X in local space)
-        if (localPos.x > 20.0) continue;
+        // Central wake - strongest along the path
+        float centralWake = smoothstep(wakeWidth, 0.0, perpDist);
         
-        // Distance behind the ship
-        float behindDist = -localPos.x;
+        // Kelvin V-arms - spread outward from the path
+        float kelvinAngle = 0.34;
+        float armOffset = perpDist * tan(kelvinAngle);
+        float behindDist = -localOffset.x;  // How far "behind" in local space
         
-        // Calculate the expected Y position for the V-arms at this distance
-        float expectedY = behindDist * tan(kelvinAngle);
-        
-        // Distance from the V-arm centerline
-        float armDist = abs(abs(localPos.y) - expectedY);
-        
-        // Central wake (stern turbulence) - wider near the ship
-        float centralWidth = 30.0 + behindDist * 0.1;
-        float centralWake = smoothstep(centralWidth, 0.0, abs(localPos.y));
-        centralWake *= smoothstep(300.0, 0.0, behindDist);  // Fade with distance
-        
-        // V-arm wake - thin lines spreading outward
-        float armWidth = 15.0 + behindDist * 0.05;
-        float armWake = smoothstep(armWidth, 0.0, armDist);
-        armWake *= smoothstep(20.0, 50.0, behindDist);  // Start after some distance
-        armWake *= smoothstep(350.0, 100.0, behindDist);  // Fade with distance
-        
-        // Bow wave - circular wave at the front
-        float bowDist = length(localPos - vec2(40.0, 0.0));
-        float bowWake = smoothstep(50.0, 20.0, bowDist);
-        bowWake *= smoothstep(0.0, 30.0, localPos.x + 20.0);  // Only in front
+        // V-arm wake only behind the interpolated position - increased range
+        float armWake = 0.0;
+        if (behindDist > 10.0 && behindDist < 300.0) {  // Increased from 200
+            float expectedY = behindDist * tan(kelvinAngle);
+            float armDist = abs(abs(localOffset.y) - expectedY);
+            float armWidth = 18.0 + behindDist * 0.05;  // Increased from 12
+            armWake = smoothstep(armWidth, 0.0, armDist);
+            armWake *= smoothstep(300.0, 50.0, behindDist);  // Increased from 200
+        }
         
         // Combine wake components
-        float pointWake = max(centralWake, max(armWake * 0.6, bowWake * 0.8));
+        float segWake = max(centralWake * 0.85, armWake * 0.55);  // Slightly increased
         
-        // Fade based on age (older = less intense)
-        float ageFade = 1.0 - age * 0.8;
-        pointWake *= ageFade;
+        // Fade based on age
+        float ageFade = 1.0 - interpAge * 0.85;
+        segWake *= ageFade;
         
-        // Accumulate (use max to avoid over-brightening)
-        totalWake = max(totalWake, pointWake);
+        // Accumulate
+        totalWake = max(totalWake, segWake);
     }
+    
+    // Also add wake around the newest point (bow wave)
+    vec2 shipPos = uWakeTrail[0].xy;
+    float shipHeading = uWakeTrail[0].z - 1.5708;
+    vec2 toPixel = worldPos - shipPos;
+    float cosH = cos(-shipHeading);
+    float sinH = sin(-shipHeading);
+    vec2 localPos = vec2(
+        toPixel.x * cosH - toPixel.y * sinH,
+        toPixel.x * sinH + toPixel.y * cosH
+    );
+    
+    // Bow wave at the front - increased size
+    float bowDist = length(localPos - vec2(35.0, 0.0));
+    float bowWake = smoothstep(60.0, 20.0, bowDist);  // Increased from 45/15
+    bowWake *= smoothstep(-10.0, 25.0, localPos.x);
+    totalWake = max(totalWake, bowWake * 0.9);
     
     return clamp(totalWake * trailFade, 0.0, 1.0);
 }
 
 // ------------------------------------------------------------
-// Wake wave disturbance - creates ripples parallel to ship velocity
+// Wake wave disturbance - creates ripples along curved ship path
 // ------------------------------------------------------------
 // Returns a UV offset that creates wave-like distortion in the wake area.
-// Waves propagate in the direction the ship was moving.
+// Waves propagate outward from the curved path.
 vec2 calculateWakeWaveDisturbance(vec2 worldPos, float time) {
     if (uWakeTrailCount < 2) return vec2(0.0);
     
     vec2 totalDisturbance = vec2(0.0);
     float totalWeight = 0.0;
     
-    for (int i = 0; i < 32; i++) {
-        if (i >= uWakeTrailCount) break;
+    // Process segments between consecutive trail points
+    for (int i = 0; i < 31; i++) {
+        if (i >= uWakeTrailCount - 1) break;
         
-        vec4 trailPoint = uWakeTrail[i];
-        vec2 shipPos = trailPoint.xy;
-        float shipHeading = trailPoint.z - 1.5708;  // Align with wake direction
-        float age = trailPoint.w;
+        vec4 pointA = uWakeTrail[i];
+        vec4 pointB = uWakeTrail[i + 1];
         
-        vec2 toPixel = worldPos - shipPos;
-        float dist = length(toPixel);
+        vec2 posA = pointA.xy;
+        vec2 posB = pointB.xy;
+        float headingA = pointA.z - 1.5708;
+        float headingB = pointB.z - 1.5708;
+        float ageA = pointA.w;
+        float ageB = pointB.w;
         
-        if (dist > 300.0) continue;
+        // Find closest point on segment
+        vec2 segDir = posB - posA;
+        float segLen = length(segDir);
         
-        // Transform to ship-local space
-        float cosH = cos(-shipHeading);
-        float sinH = sin(-shipHeading);
-        vec2 localPos = vec2(
-            toPixel.x * cosH - toPixel.y * sinH,
-            toPixel.x * sinH + toPixel.y * cosH
-        );
+        // Handle spinning in place
+        if (segLen < 0.5) {
+            float dist = length(worldPos - posA);
+            if (dist < 120.0) {
+                float weight = smoothstep(120.0, 30.0, dist) * (1.0 - ageA * 0.9);
+                float wave = sin(dist * 0.08 + time * 2.0) * 0.5 + 0.5;
+                vec2 radialDir = normalize(worldPos - posA);
+                totalDisturbance += radialDir * wave * 0.005 * weight;  // Reduced amplitude
+                totalWeight += weight;
+            }
+            continue;
+        }
         
-        // Only affect area behind ship
-        if (localPos.x > 30.0) continue;
+        vec2 segNorm = segDir / segLen;
+        vec2 toWorld = worldPos - posA;
+        float proj = dot(toWorld, segNorm);
+        float t = clamp(proj / segLen, 0.0, 1.0);
         
-        float behindDist = -localPos.x;
+        vec2 closestPoint = posA + segNorm * (t * segLen);
+        float perpDist = length(worldPos - closestPoint);
         
-        // Wake width expands with distance
-        float wakeWidth = 40.0 + behindDist * 0.3;
-        float lateralFade = smoothstep(wakeWidth, 0.0, abs(localPos.y));
-        float distFade = smoothstep(250.0, 20.0, behindDist);
-        float ageFade = 1.0 - age * 0.9;
+        if (perpDist > 200.0) continue;
         
-        float weight = lateralFade * distFade * ageFade;
+        // Interpolate heading and age
+        float headingDelta = headingB - headingA;
+        if (headingDelta > 3.14159) headingDelta -= 6.28318;
+        if (headingDelta < -3.14159) headingDelta += 6.28318;
+        float interpHeading = headingA + headingDelta * t;
+        float interpAge = mix(ageA, ageB, t);
+        
+        // Calculate weight based on distance and age
+        float wakeWidth = 80.0 + interpAge * 40.0;
+        float lateralFade = smoothstep(wakeWidth, 0.0, perpDist);
+        float ageFade = 1.0 - interpAge * 0.9;
+        float weight = lateralFade * ageFade;
+        
         if (weight < 0.01) continue;
         
-        // Create waves that propagate outward from the ship's path
-        // Wave frequency increases with distance (compressed waves)
-        float waveFreq = 0.08 + behindDist * 0.0003;
-        float wavePhase = behindDist * waveFreq + time * 2.5;  // Waves move away from ship (positive time)
-        
-        // Sine wave disturbance perpendicular to ship direction
+        // Create waves that propagate outward from the path - reduced frequency and amplitude
+        float waveFreq = 0.04 + interpAge * 0.01;
+        float wavePhase = perpDist * waveFreq + time * 1.5;
         float wave = sin(wavePhase) * 0.5 + 0.5;
-        wave = pow(wave, 1.5);  // Sharpen the wave peaks
+        wave = pow(wave, 1.5);
         
-        // Direction of disturbance: perpendicular to ship heading (creates ripple effect)
-        vec2 waveDir = vec2(cos(shipHeading), sin(shipHeading));
+        // Direction: perpendicular to the path (outward from centerline)
+        vec2 perpDir = normalize(worldPos - closestPoint);
+        if (length(perpDir) < 0.01) perpDir = vec2(cos(interpHeading + 1.5708), sin(interpHeading + 1.5708));
         
-        // Amplitude decreases with distance and age
-        float amplitude = 0.015 * distFade * ageFade;
-        
-        totalDisturbance += waveDir * wave * amplitude * weight;
+        float amplitude = 0.006 * ageFade;  // Reduced from 0.012
+        totalDisturbance += perpDir * wave * amplitude * weight;
         totalWeight += weight;
     }
     
@@ -230,6 +297,84 @@ vec2 calculateWakeWaveDisturbance(vec2 worldPos, float time) {
         return totalDisturbance / totalWeight;
     }
     return vec2(0.0);
+}
+
+// ------------------------------------------------------------
+// Hull wake - immediate water displacement along ship sides
+// ------------------------------------------------------------
+// Creates a tight wake effect along the hull of the ship.
+// This is separate from the trailing wake - it shows water being
+// pushed aside by the ship's hull in real-time.
+float calculateHullWake(vec2 worldPos) {
+    // Use ship center from uniform (always available, even without trail)
+    vec2 shipPos = uCenterWorld;
+    float shipHeading = uShipHeading;
+    
+    // Transform to ship-local coordinates
+    vec2 toPixel = worldPos - shipPos;
+    float cosH = cos(-shipHeading);
+    float sinH = sin(-shipHeading);
+    vec2 localPos = vec2(
+        toPixel.x * cosH - toPixel.y * sinH,
+        toPixel.x * sinH + toPixel.y * cosH
+    );
+    
+    // Ship hull shape (approximate boat outline)
+    // Ship is roughly 320 units long, 160 units wide at center
+    // Bow is narrow, stern is medium, middle is widest
+    
+    // Calculate hull half-width at this longitudinal position
+    float shipLength = 160.0;  // Half-length (bow to center)
+    float maxWidth = 80.0;     // Half-width at widest point
+    
+    // Normalized position along ship (-1 = stern, 0 = center, 1 = bow)
+    float normalizedX = clamp(localPos.x / shipLength, -1.0, 1.0);
+    
+    // Hull width profile: narrow at bow, wide in middle, medium at stern
+    float hullWidth;
+    if (normalizedX > 0.0) {
+        // Bow section - tapers to point
+        hullWidth = maxWidth * (1.0 - normalizedX * normalizedX);
+    } else {
+        // Stern section - slightly narrower than middle
+        hullWidth = maxWidth * (0.85 + 0.15 * normalizedX * normalizedX);
+    }
+    
+    // Distance from hull edge
+    float distFromHull = abs(localPos.y) - hullWidth;
+    
+    // Only show wake outside the hull, within a band
+    float hullWakeWidth = 25.0;  // Width of the hull wake band
+    float hullWake = 0.0;
+    
+    if (distFromHull > 0.0 && distFromHull < hullWakeWidth) {
+        // Wake intensity peaks just outside hull, fades outward
+        hullWake = smoothstep(hullWakeWidth, 0.0, distFromHull);
+        hullWake *= smoothstep(0.0, 5.0, distFromHull);  // Fade very close to hull
+        
+        // Stronger at bow and stern (where water is displaced most)
+        float endBoost = 1.0 + 0.5 * abs(normalizedX);
+        hullWake *= endBoost;
+        
+        // Only show within ship length (plus a bit of bow/stern overhang)
+        float lengthFade = smoothstep(1.3, 1.0, abs(normalizedX));
+        hullWake *= lengthFade;
+    }
+    
+    // Add bow wave - V-shaped wave at the front
+    if (localPos.x > shipLength * 0.5) {
+        float bowAngle = 0.5;  // Angle of bow wave spread
+        float bowDist = localPos.x - shipLength;
+        float expectedY = bowDist * tan(bowAngle);
+        float bowWaveDist = abs(abs(localPos.y) - expectedY);
+        float bowWaveWidth = 15.0;
+        float bowWave = smoothstep(bowWaveWidth, 0.0, bowWaveDist);
+        bowWave *= smoothstep(0.0, 30.0, bowDist);  // Start at bow
+        bowWave *= smoothstep(100.0, 30.0, bowDist);  // Fade with distance
+        hullWake = max(hullWake, bowWave * 0.8);
+    }
+    
+    return clamp(hullWake, 0.0, 1.0);
 }
 
 void main() {
@@ -272,8 +417,11 @@ void main() {
     // Calculate wake from trail buffer (new procedural approach)
     float trailWake = calculateWakeFromTrail(worldPos);
     
-    // Use only trail wake (old texture wake disabled)
-    float wakeV = trailWake;
+    // Calculate hull wake (immediate displacement along ship sides)
+    float hullWake = calculateHullWake(worldPos);
+    
+    // Combine trail wake and hull wake
+    float wakeV = max(trailWake, hullWake);
 
     // Water masks (IMPORTANT: use these to keep effects off land)
     float waterMaskHard = step(0.5, maskV);              // crisp 0/1
@@ -535,6 +683,8 @@ void main() {
     if (uDebugMode == 13) { finalColor = vec4(vec3(specFinal), 1.0); return; }
     if (uDebugMode == 14) { finalColor = vec4(maskUV.x, maskUV.y, 0.0, 1.0); return; }
     if (uDebugMode == 15) { finalColor = vec4(vec3(trailWake), 1.0); return; }  // Trail wake debug
+    if (uDebugMode == 17) { finalColor = vec4(vec3(hullWake), 1.0); return; }   // Hull wake debug
+    if (uDebugMode == 18) { finalColor = vec4(vec3(wakeV), 1.0); return; }      // Combined wake debug
     if (uDebugMode == 16) {
         // Debug: show distance to first trail point (normalized to 0-1 over 500 units)
         if (uWakeTrailCount > 0) {

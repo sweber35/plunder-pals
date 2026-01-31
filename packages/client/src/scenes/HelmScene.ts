@@ -98,7 +98,13 @@ export class HelmScene implements IScene {
   // All ship poses (for cross-ship player rendering)
   private allShipPoses: Map<string, ShipPose> = new Map();
 
-  enter(ctx: GameContext, _params?: unknown): void {
+  // Wake trail buffer - stores recent ship positions for procedural wake rendering
+  private wakeTrail: Array<{ x: number; y: number; heading: number }> = [];
+  private readonly maxWakeTrailPoints = 32;
+  private wakeTrailAccumulator = 0;
+  private readonly wakeTrailInterval = 0.05;  // Seconds between trail points
+  private wakeDecayTimer = 0;
+  private lastShipPose = { x: 0, y: 0, heading: 0 };  enter(ctx: GameContext, _params?: unknown): void {
     // Create world container for camera transformations
     // The world rotates around the ship, so we need a pivot point
     this.worldContainer = new Container();
@@ -440,6 +446,54 @@ export class HelmScene implements IScene {
       // Track elapsed time for shader animation
       this.elapsedTime += dt;
 
+      // Detect ship movement or rotation by comparing to last frame's pose
+      const dx = this.renderedShip.x - this.lastShipPose.x;
+      const dy = this.renderedShip.y - this.lastShipPose.y;
+      const moveDistSq = dx * dx + dy * dy;
+      
+      // Detect heading change (rotation) - normalize angle difference
+      let dHeading = this.renderedShip.heading - this.lastShipPose.heading;
+      if (dHeading > Math.PI) dHeading -= Math.PI * 2;
+      if (dHeading < -Math.PI) dHeading += Math.PI * 2;
+      const isRotating = Math.abs(dHeading) > 0.005;  // More than ~0.3 degrees per frame
+      
+      const isMoving = moveDistSq > 0.01 || isRotating;  // Either translating or rotating
+      
+      // Update last pose
+      this.lastShipPose.x = this.renderedShip.x;
+      this.lastShipPose.y = this.renderedShip.y;
+      this.lastShipPose.heading = this.renderedShip.heading;
+
+      // Update wake trail buffer
+      this.wakeTrailAccumulator += dt;
+      if (this.wakeTrailAccumulator >= this.wakeTrailInterval) {
+        this.wakeTrailAccumulator = 0;
+        
+        if (isMoving) {
+          // Ship is moving or rotating - add new trail point and reset decay timer
+          this.wakeDecayTimer = 0;
+          this.wakeTrail.unshift({
+            x: this.renderedShip.x,
+            y: this.renderedShip.y,
+            heading: this.renderedShip.heading,
+          });
+          
+          // Trim trail to max length
+          if (this.wakeTrail.length > this.maxWakeTrailPoints) {
+            this.wakeTrail.pop();
+          }
+        } else {
+          // Ship is stationary - increment decay timer and remove points gradually
+          this.wakeDecayTimer += this.wakeTrailInterval;
+          
+          // Remove one point every 0.1 seconds when stationary
+          if (this.wakeDecayTimer >= 0.1 && this.wakeTrail.length > 0) {
+            this.wakeDecayTimer = 0;
+            this.wakeTrail.pop();
+          }
+        }
+      }
+
       // Update shader uniforms
       this.waterShaderFilter.setTime(this.elapsedTime);
       this.waterShaderFilter.setWindow(
@@ -453,6 +507,9 @@ export class HelmScene implements IScene {
         this.renderedShip.y,
         this.renderedShip.heading
       );
+      
+      // Pass wake trail buffer to shader
+      this.waterShaderFilter.setWakeTrail(this.wakeTrail);
       
       // Pass screen size and resolution for pixel-to-world ratio calculation
       this.waterShaderFilter.setScreenSize(
