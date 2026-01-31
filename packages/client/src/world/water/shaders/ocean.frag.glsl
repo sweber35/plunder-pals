@@ -196,13 +196,13 @@ void main() {
     // ------------------------------------------------------------
     float maskV = texture(uMask, maskUV).r;      // Water=1, Land=0 (binary-ish)
     float blurV = texture(uMaskBlur, maskUV).r;  // Water~1, Land~0 (blurred falloff near shore)
-    float wakeV = texture(uWake, maskUV).a;      // Wake intensity stored in ALPHA (legacy texture-based)
+    // float wakeV = texture(uWake, maskUV).a;   // OLD texture-based wake - DISABLED
     
     // Calculate wake from trail buffer (new procedural approach)
     float trailWake = calculateWakeFromTrail(worldPos);
     
-    // Combine texture wake and trail wake
-    wakeV = max(wakeV, trailWake);
+    // Use only trail wake (old texture wake disabled)
+    float wakeV = trailWake;
 
     // Water masks (IMPORTANT: use these to keep effects off land)
     float waterMaskHard = step(0.5, maskV);              // crisp 0/1
@@ -318,6 +318,11 @@ void main() {
         
         // Also apply fade to highlight alpha for consistency
         float highlightFade = clamp(1.0 - (fadeNoise * FADE_NOISE_INTENSITY), 0.0, 1.0);
+        
+        // WAKE BOOST: Increase caustic intensity within wake areas
+        // The wake disturbs the water surface, making caustics more visible
+        float wakeBoost = 1.0 + trailWake * 32.0;  // Up to 9x brighter in wake
+        caAlpha *= wakeBoost;
 
         // Apply caustics - subtle light tint
         vec3 caColor = vec3(0.6, 0.7, 0.75);  // Light gray-blue tint
@@ -326,7 +331,7 @@ void main() {
         // Apply contracted caustic highlights - bright white
         // Use lerp (mix) to blend: where contracted texture is bright, show highlight color
         const float HIGHLIGHT_INTENSITY = 0.6;  // How much the highlights show through
-        float highlightAlpha = caContractShaped * caFade * waterMask * highlightFade;
+        float highlightAlpha = caContractShaped * caFade * waterMask * highlightFade * wakeBoost;
         vec3 highlightColor = vec3(0.765, 0.859, 0.922);//vec3(0.95, 0.98, 1.0);  // Almost white
         
         // Lerp between caustic layer and highlight color based on contracted texture
@@ -371,7 +376,9 @@ void main() {
         specBroken = max(0.0, specBroken);  // Clamp to 0
         
         // Mask by caustic alpha - sparkles only appear over caustic pattern
-        specFinal = specBroken * caMaskBroad * waterMask;
+        // Also boost sparkles in wake areas for more dynamic water disturbance
+        float wakeSparkleBoost = 1.0 + trailWake * 5.0;  // Up to 6x more sparkles in wake
+        specFinal = specBroken * caMaskBroad * waterMask * wakeSparkleBoost;
     }
 
     // Bright white sparkles
@@ -416,17 +423,20 @@ void main() {
     // ------------------------------------------------------------
     // Wake influence - creates foam and disturbance behind moving ships
     // ------------------------------------------------------------
-    float wake = smoothstep(0.02, 0.15, wakeV);  // More sensitive threshold
-    float wakeFoam = wake * 1.2;  // Stronger foam effect
-    wakeFoam *= waterMask;
-    col += (wake * 0.15) * waterMask;  // Brighter wake highlight
+    // Use trailWake for wake effects
+    float wake = wakeV;  // Already 0-1 from calculateWakeFromTrail
+    
+    // Wake foam disabled - only caustic boost now
+    float wakeFoam = 0.0;
+    
+    // Wake color glow disabled - only caustic boost now
+    // col += wakeColor * wake * waterMask;
 
     float foam = clamp(shoreFoam + wakeFoam, 0.0, 1.0);
 
     // Foam tint
-    vec3 foamColor = vec3(0.92, 0.96, 1.0);
-    col = mix(col, foamColor, foam * 0.6);
-    col += foamColor * (foam * 0.05);
+    vec3 foamColor = vec3(0.85, 0.9, 0.95);
+    col = mix(col, foamColor, foam * 0.4);  // Subtle foam blend
 
     // ------------------------------------------------------------
     // DEBUG / OUTPUT MODES (uDebugMode)

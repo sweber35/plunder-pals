@@ -420,15 +420,14 @@ export class HelmScene implements IScene {
     if (this.waterFieldSystem) {
       const focusWorld = { x: this.renderedShip.x, y: this.renderedShip.y };
 
-      // Calculate ship velocity from interpolation snapshots
-      const shipVelocity = this.calculateShipVelocity();
+      // OLD texture-based wake disabled - using trail buffer approach instead
+      // const shipVelocity = this.calculateShipVelocity();
+      // const wakeEmitter = {
+      //   position: { x: this.renderedShip.x, y: this.renderedShip.y },
+      //   velocity: shipVelocity,
+      // };
 
-      const wakeEmitter = {
-        position: { x: this.renderedShip.x, y: this.renderedShip.y },
-        velocity: shipVelocity,
-      };
-
-      this.waterFieldSystem.update(dt, focusWorld, wakeEmitter);
+      this.waterFieldSystem.update(dt, focusWorld);  // No wakeEmitter = no texture stamps
     }
 
     // Update ocean renderer
