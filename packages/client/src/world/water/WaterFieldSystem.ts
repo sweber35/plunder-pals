@@ -42,8 +42,8 @@ export const MASK_TEX_H = WINDOW_TILES * MASK_PIXELS_PER_TILE;
 /** Wake render texture size in pixels (width and height) */
 export const WAKE_RT_SIZE = 512;
 
-/** Wake decay factor applied each frame (0.96 = 4% decay per frame) */
-export const WAKE_DECAY = 0.96;
+/** Wake decay factor applied each frame (0.98 = 2% decay per frame, slower = longer trails) */
+export const WAKE_DECAY = 0.98;
 
 /** Blur filter strength for mask blur */
 export const MASK_BLUR_STRENGTH = 6;
@@ -724,71 +724,91 @@ export class WaterFieldSystem {
   /**
    * Creates a wake stamp Graphics object at the emitter position.
    *
-   * The stamp is a circle or ellipse based on the emitter's velocity:
-   * - Low velocity: circular stamp
-   * - High velocity: elliptical stamp stretched along velocity direction
+   * Creates a V-shaped wake pattern behind the boat:
+   * - Central stern wake (ellipse behind the boat)
+   * - Two diagonal wake arms spreading outward
+   * - Bow wave at the front
    *
    * @param wakeEmitter - Wake emitter data with position and velocity
    * @returns Graphics object for the wake stamp, or null if position is outside texture bounds
    */
   private createWakeStamp(wakeEmitter: WakeEmitter): Graphics | null {
     // Convert world position to texture UV coordinates
-    // The wake texture covers the same world area as the window
     const texturePos = this.worldToWakeTextureCoords(wakeEmitter.position);
 
-    // Check if the position is within the texture bounds
+    // Check if the position is within the texture bounds (with some margin)
+    const margin = 50;
     if (
-      texturePos.x < 0 ||
-      texturePos.x > WAKE_RT_SIZE ||
-      texturePos.y < 0 ||
-      texturePos.y > WAKE_RT_SIZE
+      texturePos.x < -margin ||
+      texturePos.x > WAKE_RT_SIZE + margin ||
+      texturePos.y < -margin ||
+      texturePos.y > WAKE_RT_SIZE + margin
     ) {
       return null;
     }
 
-    // Calculate velocity magnitude for stamp size
+    // Calculate velocity magnitude and direction
     const velocityMag = Math.sqrt(
       wakeEmitter.velocity.x * wakeEmitter.velocity.x +
         wakeEmitter.velocity.y * wakeEmitter.velocity.y
     );
 
-    // Base stamp radius in world units
-    // A ship wake should be roughly the width of the ship (~40-60 world units radius)
-    // Convert to texture pixels using the world-to-texture scale
-    const wakeWorldRadius = 64; // World units (about 1.25 tiles)
+    // Skip wake if not moving
+    if (velocityMag < 5) {
+      return null;
+    }
+
+    // Calculate the angle of movement (direction boat is traveling)
+    const angle = Math.atan2(wakeEmitter.velocity.y, wakeEmitter.velocity.x);
+
+    // Scale factor: world units to texture pixels
     const worldToTextureScale = WAKE_RT_SIZE / this._worldSize;
-    const baseRadius = wakeWorldRadius * worldToTextureScale;
-    const velocityScale = Math.min(velocityMag / 100, 2); // Cap at 2x scale
-    const radius = baseRadius * (1 + velocityScale);
+    
+    // Base sizes in world units, scaled by velocity
+    const speedFactor = Math.min(velocityMag / 80, 1.5); // Cap at 1.5x
+    
+    // Wake dimensions in texture pixels
+    const sternLength = 80 * worldToTextureScale * speedFactor;  // Length of stern wake
+    const sternWidth = 40 * worldToTextureScale * speedFactor;   // Width of stern wake
+    const bowRadius = 25 * worldToTextureScale * speedFactor;    // Bow wave radius
+    const armLength = 60 * worldToTextureScale * speedFactor;    // V-arm length
+    const armWidth = 15 * worldToTextureScale * speedFactor;     // V-arm width
 
     // Create the wake stamp graphics
     const stamp = new Graphics();
+    stamp.x = texturePos.x;
+    stamp.y = texturePos.y;
+    stamp.rotation = angle;
 
-    // Determine if we should draw an ellipse (high velocity) or circle (low velocity)
-    const velocityThreshold = 20; // Threshold for switching to ellipse
+    // Wake intensity based on speed (full alpha for visibility)
+    const wakeAlpha = Math.min(0.9, 0.5 + speedFactor * 0.3);
 
-    if (velocityMag > velocityThreshold) {
-      // Draw an ellipse stretched along the velocity direction
-      // Calculate the angle of the velocity vector
-      const angle = Math.atan2(wakeEmitter.velocity.y, wakeEmitter.velocity.x);
+    // 1. Central stern wake - elongated ellipse behind the boat
+    stamp.ellipse(-sternLength * 0.6, 0, sternLength, sternWidth);
+    stamp.fill({ color: 0xFFFFFF, alpha: wakeAlpha });
 
-      // Ellipse dimensions: major axis along velocity, minor axis perpendicular
-      const majorRadius = radius * (1 + velocityScale * 0.5);
-      const minorRadius = radius * 0.6;
+    // 2. V-shaped wake arms - two diagonal lines spreading backward
+    const vAngle = Math.PI / 6; // 30 degrees spread
+    
+    // Left arm
+    stamp.moveTo(-10, 0);
+    stamp.lineTo(-armLength * Math.cos(vAngle), -armLength * Math.sin(vAngle));
+    stamp.lineTo(-armLength * Math.cos(vAngle) - armWidth, -armLength * Math.sin(vAngle) - armWidth * 0.5);
+    stamp.lineTo(-10 - armWidth * 0.5, -armWidth * 0.3);
+    stamp.closePath();
+    stamp.fill({ color: 0xFFFFFF, alpha: wakeAlpha * 0.7 });
 
-      // Position and rotate the stamp
-      stamp.x = texturePos.x;
-      stamp.y = texturePos.y;
-      stamp.rotation = angle;
+    // Right arm
+    stamp.moveTo(-10, 0);
+    stamp.lineTo(-armLength * Math.cos(vAngle), armLength * Math.sin(vAngle));
+    stamp.lineTo(-armLength * Math.cos(vAngle) - armWidth, armLength * Math.sin(vAngle) + armWidth * 0.5);
+    stamp.lineTo(-10 - armWidth * 0.5, armWidth * 0.3);
+    stamp.closePath();
+    stamp.fill({ color: 0xFFFFFF, alpha: wakeAlpha * 0.7 });
 
-      // Draw ellipse centered at origin (position is set via x/y)
-      stamp.ellipse(0, 0, majorRadius, minorRadius);
-      stamp.fill({ color: 0x000000, alpha: 0.8 });
-    } else {
-      // Draw a simple circle for low velocity
-      stamp.circle(texturePos.x, texturePos.y, radius);
-      stamp.fill({ color: 0x000000, alpha: 0.6 });
-    }
+    // 3. Bow wave - circle at the front of the boat
+    stamp.circle(bowRadius * 0.8, 0, bowRadius);
+    stamp.fill({ color: 0xFFFFFF, alpha: wakeAlpha * 0.8 });
 
     return stamp;
   }

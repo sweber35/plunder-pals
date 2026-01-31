@@ -16,6 +16,7 @@ import { computeBoardingPOI, type ShipPose } from '../world/BoardingPOI.js';
 import { WorldTerrainSampler } from '../world/terrain/TerrainSampler.js';
 import { WaterFieldSystem } from '../world/water/WaterFieldSystem.js';
 import { WaterShaderFilter } from '../world/water/WaterShaderFilter.js';
+import { TerrainMaskFilter } from '../world/terrain/TerrainMaskFilter.js';
 import type { Vec2, POI, DigFailReason } from '@plunder-pals/shared';
 import {
   PLAYER_SPEED,
@@ -64,6 +65,7 @@ export class LandScene implements IScene {
   private playerLayer: Container | null = null;
   private waterFieldSystem: WaterFieldSystem | null = null;
   private waterShaderFilter: WaterShaderFilter | null = null;
+  private terrainMaskFilter: TerrainMaskFilter | null = null;
   private elapsedTime: number = 0;
   private oceanRenderer: OceanRenderer | null = null;
   private terrainRenderer: WorldTerrainRenderer | null = null;
@@ -164,6 +166,10 @@ export class LandScene implements IScene {
     // Create terrain renderer
     this.terrainRenderer = new WorldTerrainRenderer(worldTerrain);
     this.worldLayer.addChild(this.terrainRenderer.container);
+
+    // Create terrain mask filter to smooth island edges using the water mask
+    this.terrainMaskFilter = new TerrainMaskFilter();
+    this.terrainRenderer.container.filters = [this.terrainMaskFilter.filter];
 
     // Create debug treasure renderer (will be populated if debug mode is enabled)
     this.debugTreasureRenderer = new DebugTreasureRenderer();
@@ -668,6 +674,12 @@ export class LandScene implements IScene {
       this.waterShaderFilter = null;
     }
 
+    // Clean up terrain mask filter
+    if (this.terrainMaskFilter) {
+      this.terrainMaskFilter.destroy();
+      this.terrainMaskFilter = null;
+    }
+
     if (this.terrainRenderer) {
       this.terrainRenderer.destroy();
       this.terrainRenderer = null;
@@ -775,6 +787,30 @@ export class LandScene implements IScene {
         this.waterFieldSystem.maskBlurTexture,
         this.waterFieldSystem.wakeTexture
       );
+    }
+
+    // Update terrain mask filter with same uniforms as water shader
+    if (this.terrainMaskFilter && this.waterFieldSystem) {
+      const screenCenterX = ctx.app.screen.width / 2;
+      const screenCenterY = ctx.app.screen.height / 2;
+      const centerWorldX = (screenCenterX - this.panPx.x) / LAND_ZOOM;
+      const centerWorldY = (screenCenterY - this.panPx.y) / LAND_ZOOM;
+      
+      this.terrainMaskFilter.setWindow(
+        this.waterFieldSystem.originWorld.x,
+        this.waterFieldSystem.originWorld.y,
+        this.waterFieldSystem.worldSize
+      );
+      this.terrainMaskFilter.setCenterWorld(centerWorldX, centerWorldY);
+      this.terrainMaskFilter.setZoom(LAND_ZOOM);
+      this.terrainMaskFilter.setShipHeading(0); // No rotation in land scene
+      this.terrainMaskFilter.setScreenSize(
+        ctx.app.screen.width,
+        ctx.app.screen.height,
+        ctx.app.renderer.resolution
+      );
+      this.terrainMaskFilter.setMaskBlurTexture(this.waterFieldSystem.maskBlurTexture);
+      this.terrainMaskFilter.setTime(this.elapsedTime);
     }
 
     // Update boarding POI

@@ -19,6 +19,7 @@ import { computeBoardingPOI } from '../world/BoardingPOI';
 import { WorldTerrainSampler } from '../world/terrain/TerrainSampler';
 import { WaterFieldSystem } from '../world/water/WaterFieldSystem';
 import { WaterShaderFilter } from '../world/water/WaterShaderFilter';
+import { TerrainMaskFilter } from '../world/terrain/TerrainMaskFilter';
 
 // Import the hardcoded ship deck data
 import shipDeckData from '../assets/shipDeck.json';
@@ -93,6 +94,7 @@ export class DeckScene implements IScene {
   private oceanRenderer: OceanRenderer | null = null;
   private waterFieldSystem: WaterFieldSystem | null = null;
   private waterShaderFilter: WaterShaderFilter | null = null;
+  private terrainMaskFilter: TerrainMaskFilter | null = null;
   private elapsedTime: number = 0;
   private terrainRenderer: WorldTerrainRenderer | null = null;
   private treasureChestRenderer: TreasureChestRenderer | null = null;
@@ -198,6 +200,10 @@ export class DeckScene implements IScene {
     // Create terrain renderer (islands/landmasses) - added after ocean so terrain renders on top
     this.terrainRenderer = new WorldTerrainRenderer(worldTerrain);
     this.worldLayer.addChild(this.terrainRenderer.container);
+
+    // Terrain mask filter disabled for now - shoreline smoothing needs more work
+    // this.terrainMaskFilter = new TerrainMaskFilter();
+    // this.terrainRenderer.container.filters = [this.terrainMaskFilter.filter];
 
     // Create treasure chest renderer (renders chests on land in world coordinates)
     this.treasureChestRenderer = new TreasureChestRenderer();
@@ -882,6 +888,10 @@ export class DeckScene implements IScene {
     this.waterShaderFilter?.destroy();
     this.waterShaderFilter = null;
 
+    // Clean up terrain mask filter
+    this.terrainMaskFilter?.destroy();
+    this.terrainMaskFilter = null;
+
     // Clean up terrain renderer
     if (this.terrainRenderer) {
       this.terrainRenderer.destroy();
@@ -1008,6 +1018,27 @@ export class DeckScene implements IScene {
         this.waterFieldSystem.maskBlurTexture,
         this.waterFieldSystem.wakeTexture
       );
+    }
+
+    // Update terrain mask filter with same uniforms as water shader
+    if (this.terrainMaskFilter && this.waterFieldSystem) {
+      const centerWorld = computeCenterWorld(this.renderedShip, this.panPx, DECK_ZOOM);
+      
+      this.terrainMaskFilter.setWindow(
+        this.waterFieldSystem.originWorld.x,
+        this.waterFieldSystem.originWorld.y,
+        this.waterFieldSystem.worldSize
+      );
+      this.terrainMaskFilter.setCenterWorld(centerWorld.x, centerWorld.y);
+      this.terrainMaskFilter.setZoom(DECK_ZOOM);
+      this.terrainMaskFilter.setShipHeading(this.renderedShip.heading);
+      this.terrainMaskFilter.setScreenSize(
+        ctx.app.screen.width,
+        ctx.app.screen.height,
+        ctx.app.renderer.resolution
+      );
+      this.terrainMaskFilter.setMaskBlurTexture(this.waterFieldSystem.maskBlurTexture);
+      this.terrainMaskFilter.setTime(this.elapsedTime);
     }
 
     // Update debug mask preview removed

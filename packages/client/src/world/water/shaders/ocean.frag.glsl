@@ -281,11 +281,11 @@ void main() {
     col += (waves * 0.008) * waterMask;  // Very subtle
 
     // ------------------------------------------------------------
-    // Wake sparkle highlight (subtle)
+    // Wake sparkle highlight (more visible)
     // ------------------------------------------------------------
-    float sparkle = pow(wakeGradMag, 2.0) * 0.12;
-    vec3  sparkleColor = vec3(0.25, 0.45, 0.50);
-    col += sparkleColor * sparkle * shallowN;
+    float sparkle = pow(wakeGradMag, 1.5) * 0.25;  // Stronger sparkle
+    vec3  sparkleColor = vec3(0.5, 0.7, 0.75);     // Brighter color
+    col += sparkleColor * sparkle * (0.5 + shallowN * 0.5);
 
     // ------------------------------------------------------------
     // Shoreline foam - wider, softer band near edges
@@ -309,11 +309,13 @@ void main() {
     shoreFoam = clamp(shoreFoam * FOAM_BOOST, 0.0, 1.0);
     shoreFoam *= waterMask;
 
-    // Wake influence
-    float wake = smoothstep(0.05, 0.25, wakeV);
-    float wakeFoam = wake * 0.9;
+    // ------------------------------------------------------------
+    // Wake influence - creates foam and disturbance behind moving ships
+    // ------------------------------------------------------------
+    float wake = smoothstep(0.02, 0.15, wakeV);  // More sensitive threshold
+    float wakeFoam = wake * 1.2;  // Stronger foam effect
     wakeFoam *= waterMask;
-    col += (wake * 0.05) * waterMask;
+    col += (wake * 0.15) * waterMask;  // Brighter wake highlight
 
     float foam = clamp(shoreFoam + wakeFoam, 0.0, 1.0);
 

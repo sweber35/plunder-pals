@@ -16,6 +16,7 @@ import { applyWorldCamera, type ShipPose } from '../world/ShipCamera';
 import { WorldTerrainSampler } from '../world/terrain/TerrainSampler';
 import { WaterFieldSystem } from '../world/water/WaterFieldSystem';
 import { WaterShaderFilter } from '../world/water/WaterShaderFilter';
+import { TerrainMaskFilter } from '../world/terrain/TerrainMaskFilter';
 
 // Import ship deck data
 import shipDeckData from '../assets/shipDeck.json';
@@ -46,6 +47,7 @@ export class HelmScene implements IScene {
   private oceanRenderer: OceanRenderer | null = null;
   private waterFieldSystem: WaterFieldSystem | null = null;
   private waterShaderFilter: WaterShaderFilter | null = null;
+  private terrainMaskFilter: TerrainMaskFilter | null = null;
   private elapsedTime: number = 0;
   private terrainRenderer: WorldTerrainRenderer | null = null;
   private tilemapRenderer: TilemapRenderer | null = null;
@@ -121,6 +123,10 @@ export class HelmScene implements IScene {
     // Create terrain renderer (islands/landmasses) - added after ocean so terrain renders on top
     this.terrainRenderer = new WorldTerrainRenderer(worldTerrain);
     this.worldContainer.addChild(this.terrainRenderer.container);
+
+    // Create terrain mask filter to smooth island edges using the water mask
+    this.terrainMaskFilter = new TerrainMaskFilter();
+    this.terrainRenderer.container.filters = [this.terrainMaskFilter.filter];
 
     // Create treasure chest renderer (renders chests on land in world coordinates)
     this.treasureChestRenderer = new TreasureChestRenderer();
@@ -332,6 +338,10 @@ export class HelmScene implements IScene {
       this.waterShaderFilter.destroy();
       this.waterShaderFilter = null;
     }
+    if (this.terrainMaskFilter) {
+      this.terrainMaskFilter.destroy();
+      this.terrainMaskFilter = null;
+    }
     if (this.terrainRenderer) {
       this.terrainRenderer.destroy();
       this.terrainRenderer = null;
@@ -468,6 +478,26 @@ export class HelmScene implements IScene {
         this.waterFieldSystem.maskBlurTexture,
         this.waterFieldSystem.wakeTexture
       );
+    }
+
+    // Update terrain mask filter with same uniforms as water shader
+    if (this.terrainMaskFilter && this.waterFieldSystem) {
+      this.terrainMaskFilter.setWindow(
+        this.waterFieldSystem.originWorld.x,
+        this.waterFieldSystem.originWorld.y,
+        this.waterFieldSystem.worldSize
+      );
+      // In HelmScene, panPx is always (0,0), so centerWorld === shipPos
+      this.terrainMaskFilter.setCenterWorld(this.renderedShip.x, this.renderedShip.y);
+      this.terrainMaskFilter.setZoom(this.zoomScale);
+      this.terrainMaskFilter.setShipHeading(this.renderedShip.heading);
+      this.terrainMaskFilter.setScreenSize(
+        ctx.app.screen.width,
+        ctx.app.screen.height,
+        ctx.app.renderer.resolution
+      );
+      this.terrainMaskFilter.setMaskBlurTexture(this.waterFieldSystem.maskBlurTexture);
+      this.terrainMaskFilter.setTime(this.elapsedTime);
     }
 
     // Update remote players
